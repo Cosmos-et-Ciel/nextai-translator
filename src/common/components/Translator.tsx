@@ -1307,24 +1307,6 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         isWordModeRef.current = isWordMode
     }, [isWordMode])
     const [errorMessage, setErrorMessage] = useState('')
-    // Emit streaming translation to inline lookup window (desktop only). A request is over once it
-    // has stopped loading, with or without text: one that fails or answers nothing must stop the
-    // popup's spinner too, and the popup shows the error, since the main window is hidden (#1938).
-    const inlineLookupLoadedRef = useRef(false)
-    useEffect(() => {
-        if (!isDesktopApp()) return
-        if (isLoading) {
-            inlineLookupLoadedRef.current = true
-        }
-        const done = !isLoading && (inlineLookupLoadedRef.current || translatedText !== '' || errorMessage !== '')
-        if (done) {
-            // The next request starts fresh: a render between two requests is not an end.
-            inlineLookupLoadedRef.current = false
-        }
-        import('@tauri-apps/api/event').then(({ emitTo }) => {
-            emitTo('inline_lookup', 'translated-text-chunk', { text: translatedText, done, error: errorMessage })
-        })
-    }, [translatedText, isLoading, errorMessage])
     const startLoading = useCallback(() => {
         setIsLoading(true)
     }, [])
@@ -1337,6 +1319,120 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         targetLangRef.current = targetLang
     }, [targetLang])
     const stopAutomaticallyChangeTargetLang = useRef(false)
+
+    // Emit rich streaming translation state to the minimalist inline lookup window (desktop only).
+    const inlineLookupLoadedRef = useRef(false)
+    const inlineLookupSnapshotRef = useRef<{
+        text: string
+        originalText: string
+        sourceLang?: LangCode
+        targetLang?: LangCode
+        actionMode: string
+        actionName: string
+        provider: string
+        done: boolean
+        isLoading: boolean
+        error: string
+    }>({
+        text: '',
+        originalText: '',
+        actionMode: 'translate',
+        actionName: 'Translate',
+        provider: '',
+        done: false,
+        isLoading: false,
+        error: '',
+    })
+
+    useEffect(() => {
+        if (!isDesktopApp()) return
+        if (isLoading) {
+            inlineLookupLoadedRef.current = true
+        }
+        const done = !isLoading && (inlineLookupLoadedRef.current || translatedText !== '' || errorMessage !== '')
+        if (done) {
+            inlineLookupLoadedRef.current = false
+        }
+        const payload = {
+            text: translatedText,
+            originalText: editableText,
+            sourceLang: translateDeps.sourceLang ?? sourceLang,
+            targetLang: translateDeps.targetLang ?? targetLang,
+            actionMode: activateAction?.mode ?? 'translate',
+            actionName: activateAction?.name ?? 'Translate',
+            provider: translateDeps.provider ?? settings.provider ?? '',
+            done,
+            isLoading,
+            error: errorMessage,
+        }
+        inlineLookupSnapshotRef.current = payload
+        import('@tauri-apps/api/event').then(({ emitTo }) => {
+            void emitTo('inline_lookup', 'translated-text-chunk', payload)
+        })
+    }, [
+        translatedText,
+        editableText,
+        isLoading,
+        errorMessage,
+        sourceLang,
+        targetLang,
+        translateDeps.sourceLang,
+        translateDeps.targetLang,
+        translateDeps.provider,
+        activateAction?.mode,
+        activateAction?.name,
+        settings.provider,
+    ])
+
+    // Bidirectional control bridge from the minimalist floating lookup popup
+    useEffect(() => {
+        if (!isDesktopApp()) return
+        const unlisteners: UnlistenFn[] = []
+        let cancelled = false
+        ;(async () => {
+            const { emitTo } = await import('@tauri-apps/api/event')
+            const u1 = await listen('inline-lookup-ready', () => {
+                void emitTo('inline_lookup', 'translated-text-chunk', inlineLookupSnapshotRef.current)
+            })
+            const u2 = await listen<{ mode: string }>('inline-lookup-switch-mode', ({ payload }) => {
+                const mode = payload?.mode
+                if (!mode || !actions) return
+                const matched = actions.find((a) => a.mode === mode)
+                if (!matched) return
+                skipNextTranslateRef.current = false
+                setActivateAction(matched)
+                if (matched.mode === 'polishing') {
+                    setTargetLang(sourceLang)
+                }
+            })
+            const u3 = await listen('inline-lookup-retry', () => {
+                skipNextTranslateRef.current = false
+                forceTranslate()
+            })
+            const u4 = await listen('inline-lookup-open-settings', async () => {
+                setShowSettings(true)
+                try {
+                    const { commands } = await import('@/tauri/bindings')
+                    await commands.showTranslatorWindowCommand()
+                    await commands.hideInlineLookupWindow()
+                } catch (e) {
+                    console.error(e)
+                }
+            })
+            if (cancelled) {
+                u1()
+                u2()
+                u3()
+                u4()
+            } else {
+                unlisteners.push(u1, u2, u3, u4)
+            }
+        })()
+        return () => {
+            cancelled = true
+            unlisteners.forEach((fn) => fn())
+        }
+    }, [actions, sourceLang, forceTranslate, setShowSettings])
 
     useEffect(() => {
         if (!activateAction) {
@@ -2627,6 +2723,39 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                                 )
                             })}
                         </div>
+                        {isDesktopApp() && (
+                            <Tooltip content={t('Minimize to floating popup') || '切换极简划词浮窗'} placement='bottom'>
+                                <div
+                                    className={styles.popupCardHeaderMoreActionsBtn}
+                                    style={{ marginInlineStart: 4 }}
+                                    onClick={async () => {
+                                        try {
+                                            const { commands } = await import('@/tauri/bindings')
+                                            await commands.showInlineLookupWindowCommand()
+                                            await commands.hideTranslatorWindow()
+                                        } catch (e) {
+                                            console.error(e)
+                                        }
+                                    }}
+                                >
+                                    <svg
+                                        width='15'
+                                        height='15'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='2'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <polyline points='4 14 10 14 10 20' />
+                                        <polyline points='20 10 14 10 14 4' />
+                                        <line x1='14' y1='10' x2='21' y2='3' />
+                                        <line x1='3' y1='21' x2='10' y2='14' />
+                                    </svg>
+                                </div>
+                            </Tooltip>
+                        )}
                         {props.showSettingsIcon && (
                             <div className={styles.popupCardHeaderMoreActionsContainer}>
                                 <StatefulPopover

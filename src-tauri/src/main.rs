@@ -111,12 +111,10 @@ fn init_tokio_runtime() -> &'static TokioRuntime {
     runtime
 }
 
-// "Automatic check for updates" is on unless the user turned it off. When it is
-// off the app never checks by itself; "Check for updates" in the tray still does (#2002).
+// Custom minimalist UI build: disable automatic upstream self-update checks so
+// upstream installers never overwrite the custom refactored UI.
 fn automatic_update_checks_enabled() -> bool {
-    get_config()
-        .map(|config| config.automatic_check_for_updates != Some(false))
-        .unwrap_or(true)
+    false
 }
 
 #[tauri::command]
@@ -151,9 +149,10 @@ fn launch_ipc_server(server: &Server) {
         let use_compact = config::get_config()
             .ok()
             .and_then(|c| c.use_compact_lookup)
-            .unwrap_or(false);
+            .unwrap_or(true);
         if use_compact {
-            let window = windows::show_inline_lookup_window(false, true, false);
+            remember_active_window();
+            let window = windows::show_inline_lookup_window(false, true, true);
             utils::send_text(selected_text);
             let _ = window.set_focus();
         } else {
@@ -248,8 +247,8 @@ fn bind_mouse_hook() {
                                             height: mut h,
                                         } = size.to_logical::<i32>(scale_factor);
                                         if cfg!(target_os = "windows") {
-                                            w = (20.0 as f64 * scale_factor) as i32;
-                                            h = (20.0 as f64 * scale_factor) as i32;
+                                            w = (36.0 as f64 * scale_factor) as i32;
+                                            h = (36.0 as f64 * scale_factor) as i32;
                                         }
                                         let (x2, y2) = (x1 + w, y1 + h);
                                         let res = x >= x1 && x <= x2 && y >= y1 && y <= y2;
@@ -261,8 +260,8 @@ fn bind_mouse_hook() {
                                             height: mut h,
                                         } = size;
                                         if cfg!(target_os = "windows") {
-                                            w = (20.0 as f64 * scale_factor) as u32;
-                                            h = (20.0 as f64 * scale_factor) as u32;
+                                            w = (36.0 as f64 * scale_factor) as u32;
+                                            h = (36.0 as f64 * scale_factor) as u32;
                                         }
                                         let (x2, y2) = (x1 + w as i32, y1 + h as i32);
                                         let res = x >= x1 && x <= x2 && y >= y1 && y <= y2;
@@ -326,9 +325,10 @@ fn bind_mouse_hook() {
                         let use_compact = config::get_config()
                             .ok()
                             .and_then(|c| c.use_compact_lookup)
-                            .unwrap_or(false);
+                            .unwrap_or(true);
                         if use_compact {
-                            let window = windows::show_inline_lookup_window(false, true, false);
+                            remember_active_window();
+                            let window = windows::show_inline_lookup_window(false, true, true);
                             utils::send_text(selected_text);
                             let _ = window.set_focus();
                         } else {
@@ -454,14 +454,15 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            println!("{}, {argv:?}, {cwd}", app.package_info().name);
-            app.notification()
-                .builder()
-                .title("This app is already running!")
-                .body("You can find it in the tray menu.")
-                .show()
-                .unwrap();
+        .plugin(tauri_plugin_single_instance::init(|_app, argv, _cwd| {
+            // A second autostart launch stays silent.
+            if argv.iter().any(|arg| arg == "--silently") {
+                return;
+            }
+            // Launching again (desktop shortcut, Start menu) means the user is
+            // looking for the app: surface the translator window rather than a
+            // toast pointing at a tray icon that may be missing or hidden.
+            windows::show_translator_window(false, false, true);
         }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,

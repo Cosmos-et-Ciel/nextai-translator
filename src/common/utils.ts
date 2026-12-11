@@ -104,7 +104,13 @@ export async function getSettings(): Promise<ISettings> {
         settings.writingTargetLanguage = defaultWritingTargetLanguage
     }
     if (settings.alwaysShowIcons === undefined || settings.alwaysShowIcons === null) {
-        settings.alwaysShowIcons = !isTauri()
+        settings.alwaysShowIcons = true
+    }
+    if (settings.useCompactLookup === undefined || settings.useCompactLookup === null) {
+        settings.useCompactLookup = isTauri()
+    }
+    if (settings.autoHideWindowWhenOutOfFocus === undefined || settings.autoHideWindowWhenOutOfFocus === null) {
+        settings.autoHideWindowWhenOutOfFocus = true
     }
     if (!settings.i18n) {
         settings.i18n = defaulti18n

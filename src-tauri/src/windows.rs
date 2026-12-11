@@ -130,6 +130,10 @@ pub async fn show_translator_window_with_selected_text_command() {
         .as_ref()
         .and_then(|conf| conf.restore_previous_position)
         .unwrap_or(false);
+    let use_compact = config
+        .as_ref()
+        .and_then(|conf| conf.use_compact_lookup)
+        .unwrap_or(true);
     let read_selected_text = || -> String {
         match get_selected_text() {
             Ok(text) => text,
@@ -141,6 +145,13 @@ pub async fn show_translator_window_with_selected_text_command() {
     };
 
     let selected_text = read_selected_text();
+
+    if use_compact && !selected_text.trim().is_empty() {
+        let window = show_inline_lookup_window(false, true, true);
+        utils::send_text(selected_text);
+        let _ = window.set_focus();
+        return;
+    }
 
     // Show the translator window only after we've captured the current selection.
     let window = show_translator_window(false, true, true);
@@ -210,6 +221,7 @@ pub fn close_thumb() {
                     .unwrap();
                 window.set_always_on_top(false).unwrap();
                 window.hide().unwrap();
+                set_webview_visibility(&window, false);
             }
             None => {}
         },
@@ -219,13 +231,17 @@ pub fn close_thumb() {
 
 pub fn show_thumb(x: i32, y: i32) {
     let window = get_thumb_window(x, y);
+    set_webview_visibility(&window, true);
     window.show().unwrap();
     nudge_webview_visibility(&window);
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit_to(THUMB_WIN_NAME, "thumb-shown", ());
+    }
 }
 
 pub fn get_thumb_window(x: i32, y: i32) -> tauri::WebviewWindow {
     let handle = APP_HANDLE.get().unwrap();
-    let position_offset = 7.0 as f64;
+    let position_offset = 10.0 as f64;
     let window = match handle.get_webview_window(THUMB_WIN_NAME) {
         Some(window) => {
             debug_println!("Thumb window already exists");
@@ -243,16 +259,17 @@ pub fn get_thumb_window(x: i32, y: i32) -> tauri::WebviewWindow {
             )
             .fullscreen(false)
             .focused(false)
-            .inner_size(20.0, 20.0)
-            .min_inner_size(20.0, 20.0)
-            .max_inner_size(20.0, 20.0)
+            .inner_size(36.0, 36.0)
+            .min_inner_size(36.0, 36.0)
+            .max_inner_size(36.0, 36.0)
             .visible(false)
             .resizable(false)
             .skip_taskbar(true)
             .minimizable(false)
             .maximizable(false)
             .closable(false)
-            .decorations(false);
+            .decorations(false)
+            .transparent(true);
 
             #[cfg(target_os = "windows")]
             {
@@ -269,19 +286,18 @@ pub fn get_thumb_window(x: i32, y: i32) -> tauri::WebviewWindow {
                 // Tauri's hwnd() comes from its own `windows` version, which may differ from ours.
                 let hwnd = windows::Win32::Foundation::HWND(window.hwnd().unwrap().0);
                 unsafe {
-                    // let mut style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                    // style = style & !(0x00020000 | 0x00010000 | 0x00080000); // WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
                     let style: u32 = WS_POPUP.0;
                     SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
                 }
                 window
                     .set_size(tauri::LogicalSize {
-                        width: 20.0,
-                        height: 20.0,
+                        width: 36.0,
+                        height: 36.0,
                     })
                     .unwrap();
             }
             post_process_window(&window);
+            set_webview_visibility(&window, false);
 
             window.unminimize().unwrap();
             window.set_always_on_top(true).unwrap();
@@ -1108,9 +1124,9 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
             )
             .title("")
             .fullscreen(false)
-            .inner_size(240.0, 60.0)
-            .min_inner_size(180.0, 48.0)
-            .max_inner_size(500.0, 400.0)
+            .inner_size(412.0, 192.0)
+            .min_inner_size(340.0, 124.0)
+            .max_inner_size(580.0, 560.0)
             .visible(false)
             .resizable(true)
             .skip_taskbar(true)
@@ -1118,10 +1134,12 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
             .maximizable(false)
             .closable(false)
             .decorations(false)
-            .shadow(true);
+            .transparent(true)
+            .shadow(false);
 
             let window = checked_build(builder);
             post_process_window(&window);
+            set_webview_visibility(&window, false);
 
             window
         }
@@ -1133,7 +1151,7 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
 pub fn show_inline_lookup_window(
     _center: bool,
     to_mouse_position: bool,
-    _set_focus: bool,
+    set_focus: bool,
 ) -> tauri::WebviewWindow {
     let window = get_inline_lookup_window();
     let keep_position =
@@ -1142,8 +1160,9 @@ pub fn show_inline_lookup_window(
         let (mouse_logical_x, mouse_logical_y): (i32, i32) = get_mouse_location().unwrap();
         let scale_factor = window.scale_factor().unwrap_or(1.0);
         let current_monitor = get_current_monitor();
-        let monitor_physical_size = current_monitor.size();
-        let monitor_physical_position = current_monitor.position();
+        let work_area = current_monitor.work_area();
+        let monitor_physical_size = work_area.size;
+        let monitor_physical_position = work_area.position;
         let window_physical_size = window.outer_size().unwrap_or_default();
 
         let mut mouse_physical_position = PhysicalPosition::new(mouse_logical_x, mouse_logical_y);
@@ -1153,41 +1172,47 @@ pub fn show_inline_lookup_window(
                     .to_physical(scale_factor);
         }
 
-        let mut window_physical_position = mouse_physical_position;
+        // Offset slightly left so the visible glass card aligns nicely under cursor
+        let horizontal_lead = (24.0 * scale_factor).round() as i32;
+        let mut window_physical_position = PhysicalPosition::new(
+            mouse_physical_position.x - horizontal_lead,
+            mouse_physical_position.y,
+        );
 
-        // Horizontal: clamp to right edge
-        if window_physical_position.x + (window_physical_size.width as i32)
-            > monitor_physical_position.x + (monitor_physical_size.width as i32)
-        {
-            window_physical_position.x = monitor_physical_position.x
-                + (monitor_physical_size.width as i32)
-                - (window_physical_size.width as i32);
-        }
+        // Horizontal: clamp inside work area
+        let min_x = monitor_physical_position.x;
+        let max_x = monitor_physical_position.x + (monitor_physical_size.width as i32)
+            - (window_physical_size.width as i32);
+        window_physical_position.x = window_physical_position.x.clamp(min_x, max_x.max(min_x));
 
-        // Vertical: screen divided into 6 zones
-        // Flip above if bottom crosses 5/6 line, flip below if top crosses 1/6 line
-        let h = monitor_physical_size.height as i32;
-        let top_edge = monitor_physical_position.y;
-        let zone_1_6 = top_edge + h / 6;
-        let zone_5_6 = top_edge + h * 5 / 6;
-
-        // Default: place below mouse with small gap
-        let gap = 8i32;
-        window_physical_position.y = mouse_physical_position.y + gap;
-        let would_be_bottom = window_physical_position.y + (window_physical_size.height as i32);
-        if would_be_bottom > zone_5_6 {
-            // Flip above mouse with gap
+        // Vertical: prefer placing right below cursor, flip above if near bottom
+        let gap = (6.0 * scale_factor).round() as i32;
+        let min_y = monitor_physical_position.y;
+        let max_y = monitor_physical_position.y + (monitor_physical_size.height as i32)
+            - (window_physical_size.height as i32);
+        let below_y = mouse_physical_position.y + gap;
+        if below_y <= max_y {
+            window_physical_position.y = below_y.max(min_y);
+        } else {
             let above_y = mouse_physical_position.y - (window_physical_size.height as i32) - gap;
-            if above_y >= zone_1_6 {
-                window_physical_position.y = above_y;
-            } else {
-                window_physical_position.y = zone_1_6;
-            }
+            window_physical_position.y = above_y.clamp(min_y, max_y.max(min_y));
         }
         let _ = window.set_position(window_physical_position);
     }
+    let was_pinned = window.is_always_on_top().unwrap_or(false);
+    set_webview_visibility(&window, true);
+    let _ = window.set_always_on_top(true);
     window.show().unwrap();
     nudge_webview_visibility(&window);
+    if set_focus {
+        let _ = window.set_focus();
+    }
+    if !was_pinned {
+        let _ = window.set_always_on_top(false);
+    }
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit_to(INLINE_LOOKUP_WIN_NAME, "inline-lookup-shown", ());
+    }
     window
 }
 
@@ -1196,6 +1221,7 @@ pub fn close_inline_lookup_window() {
         if let Some(window) = handle.get_webview_window(INLINE_LOOKUP_WIN_NAME) {
             let _ = window.set_always_on_top(false);
             let _ = window.hide();
+            set_webview_visibility(&window, false);
         }
     }
 }

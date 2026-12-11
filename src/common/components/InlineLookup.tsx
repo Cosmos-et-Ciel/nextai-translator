@@ -1,143 +1,560 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createUseStyles } from 'react-jss'
 import { Markdown } from './Markdown'
-import { SpinnerIcon } from './SpinnerIcon'
+import { SpeakerIcon } from './SpeakerIcon'
 import { IThemedStyleProps } from '../types'
 import { useTheme } from '../hooks/useTheme'
 import { useSettings } from '../hooks/useSettings'
 import { useTranslation } from 'react-i18next'
-import LogoWithText from './LogoWithText'
-import { RxCross2, RxDrawingPin, RxDrawingPinFilled } from 'react-icons/rx'
 import { isDesktopApp } from '../utils'
+import { getLangConfig, LangCode } from '../lang'
 import { LogicalSize, PhysicalPosition } from '@tauri-apps/api/dpi'
 
+export interface MinimalModeItem {
+    mode: string
+    label: string
+    loadingLabel: string
+}
+
+const MINIMAL_MODES: MinimalModeItem[] = [
+    { mode: 'translate', label: '翻译', loadingLabel: '正在翻译…' },
+    { mode: 'polishing', label: '润色', loadingLabel: '正在润色…' },
+    { mode: 'summarize', label: '总结', loadingLabel: '正在总结…' },
+    { mode: 'analyze', label: '解释', loadingLabel: '正在解析…' },
+]
+
+function shortLangLabel(code?: LangCode): string {
+    if (!code) return ''
+    const map: Record<string, string> = {
+        'zh-Hans': '简中',
+        'zh-Hant': '繁中',
+        'en': 'EN',
+        'ja': '日语',
+        'ko': '韩语',
+        'fr': '法语',
+        'de': '德语',
+        'es': '西语',
+        'ru': '俄语',
+        'pt': '葡语',
+        'it': '意语',
+        'ar': '阿语',
+    }
+    return map[code] ?? code.toUpperCase()
+}
+
 const useStyles = createUseStyles({
-    'container': (props: IThemedStyleProps) => ({
-        'boxSizing': 'border-box',
-        'display': 'flex',
-        'flexDirection': 'column',
-        'overflow': 'hidden',
+    '@keyframes cardEnter': {
+        '0%': {
+            opacity: 0,
+            transform: 'translateY(8px) scale(0.955)',
+        },
+        '100%': {
+            opacity: 1,
+            transform: 'translateY(0) scale(1)',
+        },
+    },
+    '@keyframes cardExit': {
+        '0%': {
+            opacity: 1,
+            transform: 'translateY(0) scale(1)',
+        },
+        '100%': {
+            opacity: 0,
+            transform: 'translateY(4px) scale(0.968)',
+        },
+    },
+    '@keyframes auroraSlide': {
+        '0%': { backgroundPosition: '0% 50%' },
+        '100%': { backgroundPosition: '200% 50%' },
+    },
+    '@keyframes shimmerSweep': {
+        '0%': { backgroundPosition: '-160% 0' },
+        '100%': { backgroundPosition: '160% 0' },
+    },
+    '@keyframes pulseDot': {
+        '0%, 100%': { opacity: 0.45, transform: 'scale(0.85)' },
+        '50%': { opacity: 1, transform: 'scale(1.15)' },
+    },
+    '@keyframes caretGlow': {
+        '0%, 100%': { opacity: 1 },
+        '50%': { opacity: 0.15 },
+    },
+    '@keyframes textFadeIn': {
+        '0%': { opacity: 0, transform: 'translateY(3px)' },
+        '100%': { opacity: 1, transform: 'translateY(0)' },
+    },
+    '@keyframes spinOnce': {
+        '0%': { transform: 'rotate(0deg)' },
+        '100%': { transform: 'rotate(360deg)' },
+    },
+    '@keyframes popCheck': {
+        '0%': { opacity: 0, transform: 'scale(0.6)' },
+        '65%': { opacity: 1, transform: 'scale(1.15)' },
+        '100%': { opacity: 1, transform: 'scale(1)' },
+    },
+    'frame': {
+        boxSizing: 'border-box',
+        padding: '12px',
+        width: '100%',
+        background: 'transparent',
+    },
+    'card': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            boxSizing: 'border-box',
+            position: 'relative',
+            display: 'flex',
+            flexDirection: 'column',
+            width: '100%',
+            minWidth: '272px',
+            maxWidth: '556px',
+            borderRadius: '16px',
+            overflow: 'hidden',
+            background: isDark
+                ? 'linear-gradient(180deg, rgba(26, 27, 34, 0.97) 0%, rgba(19, 20, 26, 0.97) 100%)'
+                : 'linear-gradient(180deg, rgba(255, 255, 255, 0.975) 0%, rgba(249, 250, 253, 0.97) 100%)',
+            border: isDark ? '1px solid rgba(255, 255, 255, 0.10)' : '1px solid rgba(15, 23, 42, 0.085)',
+            boxShadow: isDark
+                ? '0 18px 42px -8px rgba(0, 0, 0, 0.65), 0 4px 14px -2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+                : '0 16px 36px -8px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+            animation: '$cardEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards',
+            transformOrigin: 'top left',
+            fontFamily:
+                '"Inter", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+            WebkitFontSmoothing: 'antialiased',
+            MozOsxFontSmoothing: 'grayscale',
+        }
+    },
+    'cardExiting': {
+        animation: '$cardExit 130ms cubic-bezier(0.4, 0, 1, 1) forwards !important',
+    },
+    'auroraBar': {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        height: '2px',
+        background: 'linear-gradient(90deg, rgba(99,102,241,0), #6366f1, #a855f7, #06b6d4, rgba(99,102,241,0))',
+        backgroundSize: '200% 100%',
+        animation: '$auroraSlide 1.5s linear infinite',
+        transition: 'opacity 320ms ease',
+        pointerEvents: 'none',
+        zIndex: 5,
+    },
+    'header': (props: IThemedStyleProps) => ({
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: '8px',
+        padding: '10px 10px 8px 12px',
+        cursor: 'move',
+        touchAction: 'none',
+        userSelect: 'none',
+        borderBottom: `1px solid ${props.themeType === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.055)'}`,
+    }),
+    'modeTrack': (props: IThemedStyleProps) => ({
+        position: 'relative',
+        display: 'inline-flex',
+        alignItems: 'center',
+        padding: '2.5px',
+        borderRadius: '10px',
+        background: props.themeType === 'dark' ? 'rgba(255, 255, 255, 0.055)' : 'rgba(15, 23, 42, 0.045)',
+        border: `1px solid ${props.themeType === 'dark' ? 'rgba(255,255,255,0.05)' : 'rgba(15,23,42,0.04)'}`,
+        cursor: 'default',
+    }),
+    'modeIndicator': (props: IThemedStyleProps) => ({
+        position: 'absolute',
+        top: '2.5px',
+        bottom: '2.5px',
+        left: 0,
+        borderRadius: '7.5px',
+        background: props.themeType === 'dark' ? 'rgba(255, 255, 255, 0.13)' : '#ffffff',
+        boxShadow:
+            props.themeType === 'dark'
+                ? '0 1px 4px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
+                : '0 1px 3px rgba(15, 23, 42, 0.10), 0 1px 1px rgba(15, 23, 42, 0.05)',
+        transition:
+            'transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1), width 280ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 180ms ease',
+        pointerEvents: 'none',
+        zIndex: 0,
+    }),
+    'modeTab': (props: IThemedStyleProps) => ({
         'position': 'relative',
-        'width': 'max-content',
-        'minWidth': '180px',
-        'maxWidth': '500px',
-        'background': props.theme.colors.backgroundPrimary,
-        'transition': 'background 0.3s ease',
-        '&::-webkit-scrollbar': {
-            display: 'none',
+        'zIndex': 1,
+        'border': 'none',
+        'background': 'transparent',
+        'padding': '4px 9px',
+        'borderRadius': '7.5px',
+        'fontSize': '12px',
+        'fontWeight': 500,
+        'lineHeight': 1.2,
+        'cursor': 'pointer',
+        'color': props.themeType === 'dark' ? 'rgba(226, 232, 240, 0.62)' : 'rgba(51, 65, 85, 0.68)',
+        'transition': 'color 180ms ease, transform 120ms ease',
+        'whiteSpace': 'nowrap',
+        '&:hover': {
+            color: props.themeType === 'dark' ? '#f8fafc' : '#0f172a',
+        },
+        '&:active': {
+            transform: 'scale(0.95)',
         },
     }),
+    'modeTabActive': (props: IThemedStyleProps) => ({
+        color: `${props.themeType === 'dark' ? '#ffffff' : '#1e1b4b'} !important`,
+        fontWeight: 600,
+    }),
+    'headerActions': {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '3px',
+        flexShrink: 0,
+    },
+    'iconBtn': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'display': 'inline-flex',
+            'alignItems': 'center',
+            'justifyContent': 'center',
+            'width': '26px',
+            'height': '26px',
+            'borderRadius': '8px',
+            'border': 'none',
+            'background': 'transparent',
+            'color': isDark ? 'rgba(203, 213, 225, 0.66)' : 'rgba(71, 85, 105, 0.68)',
+            'cursor': 'pointer',
+            'transition': 'background 160ms ease, color 160ms ease, transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1)',
+            '&:hover': {
+                background: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.06)',
+                color: isDark ? '#f8fafc' : '#0f172a',
+                transform: 'scale(1.06)',
+            },
+            '&:active': {
+                transform: 'scale(0.9)',
+            },
+        }
+    },
+    'iconBtnActive': (props: IThemedStyleProps) => ({
+        background:
+            props.themeType === 'dark' ? 'rgba(99, 102, 241, 0.22) !important' : 'rgba(99, 102, 241, 0.11) !important',
+        color: `${props.themeType === 'dark' ? '#a5b4fc' : '#4f46e5'} !important`,
+    }),
+    'pinIcon': {
+        transition: 'transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1)',
+        transform: 'rotate(38deg)',
+    },
+    'pinIconPinned': {
+        transform: 'rotate(0deg)',
+    },
+    'sourceStrip': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'display': 'flex',
+            'alignItems': 'flex-start',
+            'gap': '8px',
+            'padding': '7px 14px',
+            'background': isDark ? 'rgba(255, 255, 255, 0.025)' : 'rgba(15, 23, 42, 0.022)',
+            'borderBottom': `1px solid ${isDark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.045)'}`,
+            'cursor': 'pointer',
+            'transition': 'background 150ms ease',
+            '&:hover': {
+                background: isDark ? 'rgba(255, 255, 255, 0.042)' : 'rgba(15, 23, 42, 0.038)',
+            },
+        }
+    },
+    'sourceText': (props: IThemedStyleProps) => ({
+        flex: 1,
+        minWidth: 0,
+        fontSize: '12px',
+        lineHeight: 1.5,
+        color: props.themeType === 'dark' ? 'rgba(203, 213, 225, 0.68)' : 'rgba(71, 85, 105, 0.78)',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+        transition: 'color 150ms ease',
+    }),
+    'sourceTextExpanded': {
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+        maxHeight: '96px',
+        overflowY: 'auto',
+    },
+    'sourceMeta': {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '5px',
+        flexShrink: 0,
+        paddingTop: '1px',
+    },
+    'langBadge': (props: IThemedStyleProps) => ({
+        fontSize: '10.5px',
+        fontWeight: 500,
+        letterSpacing: '0.02em',
+        padding: '1px 6px',
+        borderRadius: '6px',
+        background: props.themeType === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.055)',
+        color: props.themeType === 'dark' ? 'rgba(203, 213, 225, 0.72)' : 'rgba(71, 85, 105, 0.78)',
+        whiteSpace: 'nowrap',
+    }),
     'resultArea': (props: IThemedStyleProps) => ({
-        'padding': '14px 16px',
-        'maxHeight': '340px',
+        'padding': '14px 16px 15px',
+        'minHeight': '54px',
+        'maxHeight': '292px',
         'overflowY': 'auto',
-        'color': props.themeType === 'dark' ? props.theme.colors.contentSecondary : props.theme.colors.contentPrimary,
-        'fontSize': '14px',
-        'lineHeight': '1.6',
-        'letterSpacing': '-0.01em',
+        'color': props.themeType === 'dark' ? 'rgba(241, 245, 249, 0.94)' : 'rgba(15, 23, 42, 0.92)',
+        'fontSize': '14.5px',
+        'lineHeight': '1.72',
+        'letterSpacing': '-0.006em',
+        '& p': {
+            margin: '0 0 0.55em 0',
+        },
+        '& p:last-child': {
+            marginBottom: 0,
+        },
+        '& ul, & ol': {
+            margin: '0.35em 0',
+            paddingLeft: '1.25em',
+        },
+        '& li': {
+            margin: '0.2em 0',
+        },
+        '& blockquote': {
+            margin: '0.5em 0',
+            padding: '4px 10px',
+            borderLeft: `2.5px solid ${
+                props.themeType === 'dark' ? 'rgba(129, 140, 248, 0.55)' : 'rgba(79, 70, 229, 0.45)'
+            }`,
+            background: props.themeType === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
+            borderRadius: '0 6px 6px 0',
+        },
+        '& strong': {
+            fontWeight: 600,
+            color: props.themeType === 'dark' ? '#f8fafc' : '#0f172a',
+        },
         '& *': {
             '-ms-user-select': 'text',
             '-webkit-user-select': 'text',
             'user-select': 'text',
         },
     }),
-    'loadingContainer': (props: IThemedStyleProps) => ({
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '20px 0',
-        color: props.theme.colors.contentTertiary,
-    }),
-    'header': (props: IThemedStyleProps) => ({
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        cursor: 'move',
-        touchAction: 'none',
-        padding: '6px 12px 4px 12px',
-        borderBottom: `1px solid ${props.themeType === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)'}`,
-    }),
-    'actions': {
-        display: 'flex',
-        gap: '4px',
+    'resultFade': {
+        animation: '$textFadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1)',
     },
-    'actionButton': (props: IThemedStyleProps) => ({
-        'display': 'flex',
-        'alignItems': 'center',
-        'justifyContent': 'center',
-        'padding': '4px',
-        'borderRadius': '6px',
-        'cursor': 'pointer',
-        'opacity': 0.6,
-        'color': props.theme.colors.contentSecondary,
-        'transition': 'all 0.15s ease',
-        'border': 'none',
-        'background': 'transparent',
-        '&[aria-pressed="true"], &:focus-visible': {
-            opacity: 1,
-        },
-        '&:hover': {
-            opacity: 1,
-            background: props.themeType === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.06)',
-            transform: 'scale(1.08)',
-        },
-        '&:active': {
-            transform: 'scale(0.92)',
-        },
+    'skeletonBox': {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '9px',
+        padding: '2px 0 4px',
+    },
+    'skeletonStatus': (props: IThemedStyleProps) => ({
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '7px',
+        fontSize: '12px',
+        fontWeight: 500,
+        color: props.themeType === 'dark' ? 'rgba(165, 180, 252, 0.85)' : 'rgba(79, 70, 229, 0.85)',
+        marginBottom: '2px',
     }),
+    'statusDot': {
+        width: '6px',
+        height: '6px',
+        borderRadius: '50%',
+        background: 'linear-gradient(135deg, #6366f1 0%, #06b6d4 100%)',
+        boxShadow: '0 0 8px rgba(99, 102, 241, 0.6)',
+        animation: '$pulseDot 1.2s ease-in-out infinite',
+    },
+    'skeletonBar': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            height: '11px',
+            borderRadius: '6px',
+            background: isDark
+                ? 'linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(255,255,255,0.13) 50%, rgba(255,255,255,0.05) 75%)'
+                : 'linear-gradient(90deg, rgba(15,23,42,0.05) 25%, rgba(99,102,241,0.10) 50%, rgba(15,23,42,0.05) 75%)',
+            backgroundSize: '240% 100%',
+            animation: '$shimmerSweep 1.35s ease-in-out infinite',
+        }
+    },
     'caret': {
+        display: 'inline-block',
+        width: '2.5px',
+        height: '1.05em',
         marginLeft: '4px',
-        borderRight: '0.2em solid #888',
-        animation: '$caret 600ms ease-in-out infinite',
+        verticalAlign: '-0.16em',
+        borderRadius: '2px',
+        background: 'linear-gradient(180deg, #6366f1 0%, #06b6d4 100%)',
+        boxShadow: '0 0 8px rgba(99, 102, 241, 0.55)',
+        animation: '$caretGlow 720ms ease-in-out infinite',
     },
-    '@keyframes caret': {
-        '0%, 100%': { borderColor: '#888' },
-        '50%': { borderColor: 'transparent' },
+    'errorBox': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+            padding: '10px 12px',
+            borderRadius: '11px',
+            background: isDark ? 'rgba(239, 68, 68, 0.11)' : 'rgba(254, 242, 242, 0.92)',
+            border: `1px solid ${isDark ? 'rgba(248, 113, 113, 0.24)' : 'rgba(239, 68, 68, 0.18)'}`,
+            color: isDark ? '#fca5a5' : '#b91c1c',
+            fontSize: '12.5px',
+            lineHeight: 1.55,
+            wordBreak: 'break-word',
+        }
     },
-    'errorMessage': (props: IThemedStyleProps) => ({
-        color: props.themeType === 'dark' ? '#fca5a5' : '#dc2626',
-        fontSize: '13px',
-        wordBreak: 'break-word',
+    'errorActions': {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '8px',
+    },
+    'errorBtn': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'border': `1px solid ${isDark ? 'rgba(248,113,113,0.32)' : 'rgba(220,38,38,0.22)'}`,
+            'background': isDark ? 'rgba(239, 68, 68, 0.16)' : '#ffffff',
+            'color': isDark ? '#fecaca' : '#b91c1c',
+            'fontSize': '11.5px',
+            'fontWeight': 500,
+            'padding': '4px 10px',
+            'borderRadius': '7px',
+            'cursor': 'pointer',
+            'transition': 'transform 140ms ease, background 150ms ease',
+            '&:hover': {
+                background: isDark ? 'rgba(239, 68, 68, 0.26)' : '#fef2f2',
+            },
+            '&:active': {
+                transform: 'scale(0.95)',
+            },
+        }
+    },
+    'footer': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            padding: '7px 10px 8px 12px',
+            borderTop: `1px solid ${isDark ? 'rgba(255,255,255,0.055)' : 'rgba(15,23,42,0.055)'}`,
+            background: isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(15, 23, 42, 0.015)',
+            userSelect: 'none',
+        }
+    },
+    'footerLeft': {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '4px',
+        minWidth: 0,
+    },
+    'utilBtn': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'display': 'inline-flex',
+            'alignItems': 'center',
+            'justifyContent': 'center',
+            'gap': '4px',
+            'height': '26px',
+            'padding': '0 7px',
+            'borderRadius': '8px',
+            'border': 'none',
+            'background': 'transparent',
+            'color': isDark ? 'rgba(203, 213, 225, 0.72)' : 'rgba(71, 85, 105, 0.78)',
+            'fontSize': '11.5px',
+            'fontWeight': 500,
+            'cursor': 'pointer',
+            'transition': 'background 160ms ease, color 160ms ease, transform 140ms ease',
+            '&:hover': {
+                background: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.06)',
+                color: isDark ? '#f8fafc' : '#0f172a',
+            },
+            '&:active': {
+                transform: 'scale(0.93)',
+            },
+        }
+    },
+    'copiedState': (props: IThemedStyleProps) => ({
+        background:
+            props.themeType === 'dark' ? 'rgba(16, 185, 129, 0.18) !important' : 'rgba(16, 185, 129, 0.12) !important',
+        color: `${props.themeType === 'dark' ? '#6ee7b7' : '#059669'} !important`,
+        animation: '$popCheck 240ms cubic-bezier(0.34, 1.56, 0.64, 1)',
     }),
+    'spinning': {
+        animation: '$spinOnce 520ms cubic-bezier(0.4, 0, 0.2, 1)',
+    },
+    'providerTag': (props: IThemedStyleProps) => ({
+        fontSize: '10.5px',
+        fontWeight: 500,
+        color: props.themeType === 'dark' ? 'rgba(148, 163, 184, 0.55)' : 'rgba(100, 116, 139, 0.62)',
+        marginLeft: '4px',
+        whiteSpace: 'nowrap',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        maxWidth: '82px',
+    }),
+    'expandPill': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'display': 'inline-flex',
+            'alignItems': 'center',
+            'gap': '4px',
+            'height': '26px',
+            'padding': '0 10px',
+            'borderRadius': '8px',
+            'border': `1px solid ${isDark ? 'rgba(129, 140, 248, 0.26)' : 'rgba(99, 102, 241, 0.20)'}`,
+            'background': isDark
+                ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.16) 0%, rgba(139, 92, 246, 0.14) 100%)'
+                : 'linear-gradient(135deg, rgba(99, 102, 241, 0.08) 0%, rgba(139, 92, 246, 0.06) 100%)',
+            'color': isDark ? '#c7d2fe' : '#4338ca',
+            'fontSize': '11.5px',
+            'fontWeight': 500,
+            'cursor': 'pointer',
+            'whiteSpace': 'nowrap',
+            'transition':
+                'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background 180ms ease, border-color 180ms ease, box-shadow 180ms ease',
+            '& svg': {
+                transition: 'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)',
+            },
+            '&:hover': {
+                'background': isDark
+                    ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.26) 0%, rgba(139, 92, 246, 0.22) 100%)'
+                    : 'linear-gradient(135deg, rgba(99, 102, 241, 0.14) 0%, rgba(139, 92, 246, 0.11) 100%)',
+                'borderColor': isDark ? 'rgba(165, 180, 252, 0.48)' : 'rgba(99, 102, 241, 0.38)',
+                'boxShadow': isDark ? '0 2px 10px rgba(99, 102, 241, 0.22)' : '0 2px 8px rgba(99, 102, 241, 0.14)',
+                'transform': 'translateY(-0.5px)',
+                '& svg': {
+                    transform: 'translate(1.5px, -1.5px)',
+                },
+            },
+            '&:active': {
+                transform: 'scale(0.95)',
+            },
+        }
+    },
     'resizeHandle': {
         position: 'absolute',
-        zIndex: 10,
+        zIndex: 20,
     },
-    'resizeN': {
-        top: 0,
-        left: 4,
-        right: 4,
-        height: 4,
-        cursor: 'n-resize',
-    },
-    'resizeS': {
-        bottom: 0,
-        left: 4,
-        right: 4,
-        height: 4,
-        cursor: 's-resize',
-    },
-    'resizeE': {
-        top: 4,
-        right: 0,
-        bottom: 4,
-        width: 4,
-        cursor: 'e-resize',
-    },
-    'resizeW': {
-        top: 4,
-        left: 0,
-        bottom: 4,
-        width: 4,
-        cursor: 'w-resize',
-    },
+    'resizeN': { top: 0, left: 10, right: 10, height: 5, cursor: 'n-resize' },
+    'resizeS': { bottom: 0, left: 10, right: 10, height: 5, cursor: 's-resize' },
+    'resizeE': { top: 10, right: 0, bottom: 10, width: 5, cursor: 'e-resize' },
+    'resizeW': { top: 10, left: 0, bottom: 10, width: 5, cursor: 'w-resize' },
+    'resizeSE': { bottom: 0, right: 0, width: 12, height: 12, cursor: 'se-resize' },
 })
 
 export interface InlineLookupProps {
     translatedText?: string
+    originalText?: string
+    sourceLang?: LangCode
+    targetLang?: LangCode
+    actionMode?: string
+    provider?: string
     isLoading?: boolean
     errorMessage?: string
     pinned?: boolean
+    exiting?: boolean
+    enterTick?: number
+    onSwitchMode?: (mode: string) => void
+    onRetry?: () => void
+    onOpenSettings?: () => void
     onTogglePin?: () => void
     onExpand?: () => void
     onClose?: () => void
@@ -145,19 +562,45 @@ export interface InlineLookupProps {
 
 export function InlineLookup({
     translatedText = '',
+    originalText = '',
+    sourceLang,
+    targetLang,
+    actionMode = 'translate',
+    provider = '',
     isLoading = false,
     errorMessage = '',
     pinned = false,
+    exiting = false,
+    enterTick = 0,
+    onSwitchMode,
+    onRetry,
+    onOpenSettings,
     onTogglePin,
     onExpand,
     onClose,
 }: InlineLookupProps) {
-    const { t, i18n } = useTranslation()
+    const { i18n } = useTranslation()
     const { theme, themeType } = useTheme()
     const { settings } = useSettings()
     const styles = useStyles({ theme, themeType })
     const isDesktop = isDesktopApp()
-    const containerRef = useRef<HTMLDivElement>(null)
+
+    const frameRef = useRef<HTMLDivElement>(null)
+    const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
+    const [indicatorStyle, setIndicatorStyle] = useState<{ left: number; width: number; ready: boolean }>({
+        left: 0,
+        width: 0,
+        ready: false,
+    })
+    const [sourceExpanded, setSourceExpanded] = useState(false)
+    const [copied, setCopied] = useState(false)
+    const [retryingSpin, setRetryingSpin] = useState(false)
+
+    // Reset transient UI states on new selection popup
+    useEffect(() => {
+        setSourceExpanded(false)
+        setCopied(false)
+    }, [enterTick, originalText])
 
     useEffect(() => {
         const localization = i18n as unknown as {
@@ -169,58 +612,87 @@ export function InlineLookup({
         }
     }, [i18n, settings.i18n])
 
-    useEffect(() => {
-        if (!isDesktop || !containerRef.current) return
-        const el = containerRef.current
-        const observer = new ResizeObserver(async (entries) => {
-            const { width, height } = entries[0].contentRect
-            try {
-                const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
-                const appWindow = WebviewWindow.getCurrent()
-                const w = Math.ceil(width)
-                const h = Math.ceil(height)
-                await appWindow.setSize(new LogicalSize(w, h))
+    const activeMode = useMemo(() => {
+        const found = MINIMAL_MODES.find((m) => m.mode === actionMode)
+        return found ? found.mode : 'translate'
+    }, [actionMode])
 
-                // Reposition if window bottom passes 5/6 zone
-                const { currentMonitor } = await import('@tauri-apps/api/window')
-                const mon = await currentMonitor()
-                const pos = await appWindow.outerPosition()
-                const scale = await appWindow.scaleFactor()
-                if (!mon) return
-                const mp = mon.position
-                const ms = mon.size
-                const physH = Math.ceil(h * scale)
-                const zone56 = mp.y + (ms.height * 5) / 6
-                if (pos.y + physH > zone56) {
-                    const zone16 = mp.y + ms.height / 6
-                    const newY = Math.max(zone16, pos.y - physH)
-                    await appWindow.setPosition(new PhysicalPosition(pos.x, newY))
+    const activeModeItem = useMemo(
+        () => MINIMAL_MODES.find((m) => m.mode === activeMode) ?? MINIMAL_MODES[0],
+        [activeMode]
+    )
+
+    // Measure active tab to drive the spring-animated sliding pill indicator
+    useLayoutEffect(() => {
+        const btn = tabRefs.current[activeMode]
+        if (!btn) return
+        setIndicatorStyle({
+            left: btn.offsetLeft,
+            width: btn.offsetWidth,
+            ready: true,
+        })
+    }, [activeMode, enterTick])
+
+    // Auto-fit transparent Tauri window height smoothly around card + shadow padding,
+    // preserving user-resized width while keeping the popup cleanly inside the monitor work area.
+    useEffect(() => {
+        if (!isDesktop || !frameRef.current) return
+        const el = frameRef.current
+        let rafId = 0
+        let lastAppliedH = 0
+        const observer = new ResizeObserver(() => {
+            cancelAnimationFrame(rafId)
+            rafId = requestAnimationFrame(async () => {
+                try {
+                    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
+                    const appWindow = WebviewWindow.getCurrent()
+                    const scale = await appWindow.scaleFactor()
+                    const inner = await appWindow.innerSize()
+                    const currentLogicalW = Math.max(296, Math.min(580, Math.round(inner.width / scale)))
+                    const h = Math.max(118, Math.min(560, Math.ceil(el.offsetHeight)))
+                    if (Math.abs(h - lastAppliedH) < 2) return
+                    lastAppliedH = h
+                    await appWindow.setSize(new LogicalSize(currentLogicalW, h))
+
+                    const { currentMonitor } = await import('@tauri-apps/api/window')
+                    const mon = await currentMonitor()
+                    if (!mon) return
+                    const pos = await appWindow.outerPosition()
+                    const work = mon.workArea
+                    const physH = Math.ceil(h * scale)
+                    const physW = Math.ceil(currentLogicalW * scale)
+                    const maxBottom = work.position.y + work.size.height
+                    const maxRight = work.position.x + work.size.width
+
+                    let nextX = pos.x
+                    let nextY = pos.y
+                    if (pos.x + physW > maxRight) {
+                        nextX = Math.max(work.position.x, maxRight - physW)
+                    }
+                    if (pos.y + physH > maxBottom) {
+                        nextY = Math.max(work.position.y, maxBottom - physH)
+                    }
+                    if (nextX !== pos.x || nextY !== pos.y) {
+                        await appWindow.setPosition(new PhysicalPosition(nextX, nextY))
+                    }
+                } catch {
+                    // ignore transient resize errors
                 }
-            } catch {
-                // ignore
-            }
+            })
         })
         observer.observe(el)
-        return () => observer.disconnect()
+        return () => {
+            cancelAnimationFrame(rafId)
+            observer.disconnect()
+        }
     }, [isDesktop])
 
     const handleResize = useCallback(
-        async (direction: string) => {
+        async (direction: 'North' | 'South' | 'East' | 'West' | 'SouthEast') => {
             if (!isDesktop) return
             try {
                 const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
-                const appWindow = WebviewWindow.getCurrent()
-                await appWindow.startResizeDragging(
-                    direction as
-                        | 'North'
-                        | 'South'
-                        | 'East'
-                        | 'West'
-                        | 'NorthEast'
-                        | 'NorthWest'
-                        | 'SouthEast'
-                        | 'SouthWest'
-                )
+                await WebviewWindow.getCurrent().startResizeDragging(direction)
             } catch {
                 // ignore
             }
@@ -228,70 +700,419 @@ export function InlineLookup({
         [isDesktop]
     )
 
+    const handleCopy = useCallback(async () => {
+        if (!translatedText) return
+        try {
+            await navigator.clipboard.writeText(translatedText)
+        } catch {
+            const ta = document.createElement('textarea')
+            ta.value = translatedText
+            ta.style.position = 'fixed'
+            ta.style.opacity = '0'
+            document.body.appendChild(ta)
+            ta.select()
+            document.execCommand('copy')
+            document.body.removeChild(ta)
+        }
+        setCopied(true)
+        window.setTimeout(() => setCopied(false), 1600)
+    }, [translatedText])
+
+    // Keyboard micro-shortcuts inside the floating card:
+    // - Ctrl/Cmd+C (no text highlighted): copy full translation with animated checkmark
+    // - Alt+1..4: switch between 翻译 / 润色 / 总结 / 解释
+    // - Ctrl/Cmd+Enter: expand into the full translator window
+    useEffect(() => {
+        const onKeyDown = (e: KeyboardEvent) => {
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.shiftKey && !e.altKey) {
+                const selection = window.getSelection()?.toString()
+                if (!selection && translatedText) {
+                    e.preventDefault()
+                    void handleCopy()
+                }
+                return
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && onExpand) {
+                e.preventDefault()
+                onExpand()
+                return
+            }
+            if (e.altKey && !e.ctrlKey && !e.metaKey && onSwitchMode) {
+                const idx = Number(e.key) - 1
+                if (idx >= 0 && idx < MINIMAL_MODES.length) {
+                    e.preventDefault()
+                    onSwitchMode(MINIMAL_MODES[idx].mode)
+                }
+            }
+        }
+        document.addEventListener('keydown', onKeyDown)
+        return () => document.removeEventListener('keydown', onKeyDown)
+    }, [translatedText, handleCopy, onExpand, onSwitchMode])
+
+    const handleRetryClick = useCallback(() => {
+        setRetryingSpin(true)
+        onRetry?.()
+        window.setTimeout(() => setRetryingSpin(false), 540)
+    }, [onRetry])
+
+    const langPairText = useMemo(() => {
+        const from = shortLangLabel(sourceLang)
+        const to = shortLangLabel(targetLang)
+        if (from && to) return `${from} → ${to}`
+        if (to) return to
+        return ''
+    }, [sourceLang, targetLang])
+
+    const resultDirection = useMemo(() => {
+        const lang = activeMode === 'polishing' ? sourceLang : targetLang ?? sourceLang
+        return lang ? getLangConfig(lang).direction : 'ltr'
+    }, [activeMode, sourceLang, targetLang])
+
+    const trimmedSource = originalText.trim()
+
     return (
-        <div className={styles.container} ref={containerRef}>
-            {isDesktop && (
-                <>
+        <div className={styles.frame} ref={frameRef}>
+            <div key={enterTick} className={`${styles.card} ${exiting ? styles.cardExiting : ''}`}>
+                {/* Streaming Aurora Ribbon */}
+                <div className={styles.auroraBar} style={{ opacity: isLoading ? 1 : 0 }} />
+
+                {/* Frameless resize edges */}
+                {isDesktop && (
+                    <>
+                        <div
+                            className={`${styles.resizeHandle} ${styles.resizeN}`}
+                            onMouseDown={() => handleResize('North')}
+                        />
+                        <div
+                            className={`${styles.resizeHandle} ${styles.resizeS}`}
+                            onMouseDown={() => handleResize('South')}
+                        />
+                        <div
+                            className={`${styles.resizeHandle} ${styles.resizeE}`}
+                            onMouseDown={() => handleResize('East')}
+                        />
+                        <div
+                            className={`${styles.resizeHandle} ${styles.resizeW}`}
+                            onMouseDown={() => handleResize('West')}
+                        />
+                        <div
+                            className={`${styles.resizeHandle} ${styles.resizeSE}`}
+                            onMouseDown={() => handleResize('SouthEast')}
+                        />
+                    </>
+                )}
+
+                {/* Minimalist Drag Header + Sliding Mode Pill Switcher */}
+                <div className={styles.header} data-tauri-drag-region>
+                    <div className={styles.modeTrack}>
+                        <div
+                            className={styles.modeIndicator}
+                            style={{
+                                transform: `translateX(${indicatorStyle.left}px)`,
+                                width: `${indicatorStyle.width}px`,
+                                opacity: indicatorStyle.ready ? 1 : 0,
+                            }}
+                        />
+                        {MINIMAL_MODES.map((item) => {
+                            const isActive = item.mode === activeMode
+                            return (
+                                <button
+                                    key={item.mode}
+                                    ref={(el) => {
+                                        tabRefs.current[item.mode] = el
+                                    }}
+                                    type='button'
+                                    className={`${styles.modeTab} ${isActive ? styles.modeTabActive : ''}`}
+                                    onClick={() => onSwitchMode?.(item.mode)}
+                                >
+                                    {item.label}
+                                </button>
+                            )
+                        })}
+                    </div>
+
                     <div
-                        className={`${styles.resizeHandle} ${styles.resizeN}`}
-                        onMouseDown={() => handleResize('North')}
+                        data-tauri-drag-region
+                        style={{ flex: 1, height: '26px', minWidth: '12px' }}
+                        onDoubleClick={() => onExpand?.()}
+                        title='拖动移动窗口，双击展开完整界面'
                     />
+
+                    <div className={styles.headerActions}>
+                        {onTogglePin && (
+                            <button
+                                type='button'
+                                className={`${styles.iconBtn} ${pinned ? styles.iconBtnActive : ''}`}
+                                onClick={onTogglePin}
+                                title={pinned ? '取消置顶' : '置顶固定窗口'}
+                                aria-label='Pin'
+                                aria-pressed={pinned}
+                            >
+                                <svg
+                                    className={`${styles.pinIcon} ${pinned ? styles.pinIconPinned : ''}`}
+                                    width='14'
+                                    height='14'
+                                    viewBox='0 0 24 24'
+                                    fill={pinned ? 'currentColor' : 'none'}
+                                    stroke='currentColor'
+                                    strokeWidth='1.9'
+                                    strokeLinecap='round'
+                                    strokeLinejoin='round'
+                                >
+                                    <path d='M12 17v5' />
+                                    <path d='M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' />
+                                </svg>
+                            </button>
+                        )}
+                        {onExpand && (
+                            <button
+                                type='button'
+                                className={styles.iconBtn}
+                                onClick={onExpand}
+                                title='展开完整翻译界面'
+                                aria-label='Expand full translator'
+                            >
+                                <svg
+                                    width='14'
+                                    height='14'
+                                    viewBox='0 0 24 24'
+                                    fill='none'
+                                    stroke='currentColor'
+                                    strokeWidth='1.9'
+                                    strokeLinecap='round'
+                                    strokeLinejoin='round'
+                                >
+                                    <polyline points='15 3 21 3 21 9' />
+                                    <polyline points='9 21 3 21 3 15' />
+                                    <line x1='21' y1='3' x2='14' y2='10' />
+                                    <line x1='3' y1='21' x2='10' y2='14' />
+                                </svg>
+                            </button>
+                        )}
+                        {onClose && (
+                            <button
+                                type='button'
+                                className={styles.iconBtn}
+                                onClick={onClose}
+                                title='关闭 (Esc)'
+                                aria-label='Close'
+                            >
+                                <svg
+                                    width='14'
+                                    height='14'
+                                    viewBox='0 0 24 24'
+                                    fill='none'
+                                    stroke='currentColor'
+                                    strokeWidth='2'
+                                    strokeLinecap='round'
+                                    strokeLinejoin='round'
+                                >
+                                    <line x1='18' y1='6' x2='6' y2='18' />
+                                    <line x1='6' y1='6' x2='18' y2='18' />
+                                </svg>
+                            </button>
+                        )}
+                    </div>
+                </div>
+
+                {/* Collapsible Original Text Preview Strip */}
+                {trimmedSource && (
                     <div
-                        className={`${styles.resizeHandle} ${styles.resizeS}`}
-                        onMouseDown={() => handleResize('South')}
-                    />
-                    <div
-                        className={`${styles.resizeHandle} ${styles.resizeE}`}
-                        onMouseDown={() => handleResize('East')}
-                    />
-                    <div
-                        className={`${styles.resizeHandle} ${styles.resizeW}`}
-                        onMouseDown={() => handleResize('West')}
-                    />
-                </>
-            )}
-            <div className={styles.header} data-tauri-drag-region>
-                <LogoWithText
-                    iconAction={onExpand ? { label: t('Open full translator'), onClick: onExpand } : undefined}
-                />
-                <div className={styles.actions}>
-                    {onTogglePin && (
-                        <button
-                            type='button'
-                            className={styles.actionButton}
-                            onClick={onTogglePin}
-                            title={pinned ? t('Unpin') : t('Pin')}
-                            aria-label={t('Pin')}
-                            aria-pressed={pinned}
-                        >
-                            {pinned ? <RxDrawingPinFilled size={14} /> : <RxDrawingPin size={14} />}
-                        </button>
+                        className={styles.sourceStrip}
+                        onClick={() => setSourceExpanded((prev) => !prev)}
+                        title={sourceExpanded ? '点击收起原文' : '点击展开查看完整原文'}
+                    >
+                        <div className={`${styles.sourceText} ${sourceExpanded ? styles.sourceTextExpanded : ''}`}>
+                            {trimmedSource}
+                        </div>
+                        <div className={styles.sourceMeta} onClick={(e) => e.stopPropagation()}>
+                            {langPairText && <span className={styles.langBadge}>{langPairText}</span>}
+                            {sourceLang && (
+                                <span
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        opacity: 0.72,
+                                        cursor: 'pointer',
+                                    }}
+                                    title='朗读原文'
+                                >
+                                    <SpeakerIcon
+                                        size={13}
+                                        lang={sourceLang}
+                                        text={trimmedSource}
+                                        provider={settings.tts?.provider}
+                                        voice={settings.tts?.voices?.find((v) => v.lang === sourceLang)?.voice}
+                                        rate={settings.tts?.rate}
+                                        volume={settings.tts?.volume}
+                                    />
+                                </span>
+                            )}
+                        </div>
+                    </div>
+                )}
+
+                {/* Hero Result Canvas */}
+                <div
+                    className={styles.resultArea}
+                    dir={resultDirection}
+                    style={{ fontSize: settings.fontSize ? Math.min(18, Math.max(13, settings.fontSize)) : 14.5 }}
+                >
+                    {isLoading && !translatedText ? (
+                        <div className={styles.skeletonBox}>
+                            <div className={styles.skeletonStatus}>
+                                <span className={styles.statusDot} />
+                                <span>{activeModeItem.loadingLabel}</span>
+                            </div>
+                            <div className={styles.skeletonBar} style={{ width: '92%' }} />
+                            <div className={styles.skeletonBar} style={{ width: '76%', animationDelay: '120ms' }} />
+                            <div className={styles.skeletonBar} style={{ width: '50%', animationDelay: '240ms' }} />
+                        </div>
+                    ) : !isLoading && errorMessage && !translatedText ? (
+                        <div className={styles.errorBox}>
+                            <div>{errorMessage}</div>
+                            <div className={styles.errorActions}>
+                                {onRetry && (
+                                    <button type='button' className={styles.errorBtn} onClick={handleRetryClick}>
+                                        重试
+                                    </button>
+                                )}
+                                {onOpenSettings && (
+                                    <button type='button' className={styles.errorBtn} onClick={onOpenSettings}>
+                                        打开设置
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    ) : (
+                        <div className={styles.resultFade}>
+                            {translatedText && <Markdown>{translatedText}</Markdown>}
+                            {isLoading && <span className={styles.caret} />}
+                            {!isLoading && errorMessage && translatedText && (
+                                <div className={styles.errorBox} style={{ marginTop: 10 }}>
+                                    <div>{errorMessage}</div>
+                                </div>
+                            )}
+                        </div>
                     )}
-                    {onClose && (
+                </div>
+
+                {/* Refined Footer Utility Bar + Expand Full App Pill */}
+                <div className={styles.footer}>
+                    <div className={styles.footerLeft}>
                         <button
                             type='button'
-                            className={styles.actionButton}
-                            onClick={onClose}
-                            title={t('Close')}
-                            aria-label={t('Close')}
+                            className={`${styles.utilBtn} ${copied ? styles.copiedState : ''}`}
+                            onClick={handleCopy}
+                            disabled={!translatedText}
+                            style={{ opacity: translatedText ? 1 : 0.35 }}
+                            title='复制译文'
                         >
-                            <RxCross2 size={14} />
+                            {copied ? (
+                                <>
+                                    <svg
+                                        width='13'
+                                        height='13'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='2.3'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <polyline points='20 6 9 17 4 12' />
+                                    </svg>
+                                    <span>已复制</span>
+                                </>
+                            ) : (
+                                <>
+                                    <svg
+                                        width='13'
+                                        height='13'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='1.9'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <rect x='9' y='9' width='13' height='13' rx='2' ry='2' />
+                                        <path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+                                    </svg>
+                                    <span>复制</span>
+                                </>
+                            )}
+                        </button>
+
+                        {onRetry && (
+                            <button
+                                type='button'
+                                className={styles.utilBtn}
+                                onClick={handleRetryClick}
+                                title='重新生成'
+                            >
+                                <svg
+                                    className={retryingSpin ? styles.spinning : undefined}
+                                    width='13'
+                                    height='13'
+                                    viewBox='0 0 24 24'
+                                    fill='none'
+                                    stroke='currentColor'
+                                    strokeWidth='1.9'
+                                    strokeLinecap='round'
+                                    strokeLinejoin='round'
+                                >
+                                    <path d='M21 12a9 9 0 1 1-2.64-6.36' />
+                                    <polyline points='21 3 21 9 15 9' />
+                                </svg>
+                            </button>
+                        )}
+
+                        {translatedText && (targetLang || sourceLang) && (
+                            <div className={styles.utilBtn} title='朗读译文'>
+                                <SpeakerIcon
+                                    size={13}
+                                    lang={(activeMode === 'polishing' ? sourceLang : targetLang) ?? 'en'}
+                                    text={translatedText}
+                                    provider={settings.tts?.provider}
+                                    voice={
+                                        settings.tts?.voices?.find(
+                                            (v) => v.lang === (activeMode === 'polishing' ? sourceLang : targetLang)
+                                        )?.voice
+                                    }
+                                    rate={settings.tts?.rate}
+                                    volume={settings.tts?.volume}
+                                />
+                            </div>
+                        )}
+
+                        {provider && <span className={styles.providerTag}>{provider}</span>}
+                    </div>
+
+                    {onExpand && (
+                        <button
+                            type='button'
+                            className={styles.expandPill}
+                            onClick={onExpand}
+                            title='展开完整的 NextAI Translator 主界面'
+                        >
+                            <span>完整界面</span>
+                            <svg
+                                width='12'
+                                height='12'
+                                viewBox='0 0 24 24'
+                                fill='none'
+                                stroke='currentColor'
+                                strokeWidth='2.1'
+                                strokeLinecap='round'
+                                strokeLinejoin='round'
+                            >
+                                <line x1='7' y1='17' x2='17' y2='7' />
+                                <polyline points='8 7 17 7 17 16' />
+                            </svg>
                         </button>
                     )}
                 </div>
-            </div>
-            <div className={styles.resultArea} style={{ fontSize: settings.fontSize }}>
-                {isLoading && !translatedText ? (
-                    <div className={styles.loadingContainer}>
-                        <SpinnerIcon size={20} />
-                    </div>
-                ) : (
-                    <div>
-                        {translatedText && <Markdown>{translatedText}</Markdown>}
-                        {isLoading && <span className={styles.caret} />}
-                        {!isLoading && errorMessage && <div className={styles.errorMessage}>{errorMessage}</div>}
-                    </div>
-                )}
             </div>
         </div>
     )

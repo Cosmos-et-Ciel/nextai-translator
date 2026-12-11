@@ -17,7 +17,7 @@
       "endpoints": [
         "https://github.com/nextai-translator/nextai-translator/releases/latest/download/latest.json"
       ],
-      "active": true,
+      "active": false,
       "windows": {
         "installMode": "passive"
       },
@@ -26,7 +26,7 @@
   },
   "bundle": {
     "active": true,
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "linux": {
       "deb": {
         "depends": [

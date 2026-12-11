@@ -1,5 +1,7 @@
 # Repository Guidelines
 
+> **Custom Minimalist UI Fork Notice**: Before modifying or building this customized Windows minimalist selection-translator fork, **read [CUSTOM_AI_GUIDE.md](CUSTOM_AI_GUIDE.md) first**. It documents the refactored UI architecture, cross-window event contracts, build/deploy pipeline to `D:\.workspace\@Tools\NextAI-Translator`, and critical Windows pitfalls (`icacls` High integrity label — never `M` on this UAC-off machine, PowerShell `pnpm.cmd`, isolated desktop launch rules).
+
 ## Project Structure & Module Organization
 - `src/browser-extension/` hosts extension surfaces (popup, options, background) and manifest tooling.
 - `src/tauri/` contains the React renderer for desktop windows, while `src/common/` keeps shared hooks, stores, and translator logic consumed by both targets.
