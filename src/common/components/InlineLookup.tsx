@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createUseStyles } from 'react-jss'
 import { Markdown } from './Markdown'
 import { SpeakerIcon } from './SpeakerIcon'
@@ -8,7 +8,7 @@ import { useSettings } from '../hooks/useSettings'
 import { useTranslation } from 'react-i18next'
 import { isDesktopApp } from '../utils'
 import { getLangConfig, LangCode } from '../lang'
-import { LogicalSize, PhysicalPosition } from '@tauri-apps/api/dpi'
+import { parseResultParagraphs, type ResultLine } from './inlineResultFormat'
 
 export interface MinimalModeItem {
     mode: string
@@ -330,6 +330,50 @@ const useStyles = createUseStyles({
             fontWeight: 600,
             color: props.themeType === 'dark' ? '#f8fafc' : '#0f172a',
         },
+        '& h1, & h2, & h3, & h4, & h5, & h6': {
+            fontSize: '1.04em',
+            fontWeight: 600,
+            lineHeight: 1.45,
+            margin: '0.7em 0 0.3em',
+        },
+        '& h1:first-child, & h2:first-child, & h3:first-child, & h4:first-child': {
+            marginTop: 0,
+        },
+        '& code': {
+            fontFamily: '"Cascadia Code", "JetBrains Mono", Consolas, monospace',
+            fontSize: '0.86em',
+            padding: '1px 5px',
+            borderRadius: '5px',
+            background: props.themeType === 'dark' ? 'rgba(255,255,255,0.07)' : 'rgba(15,23,42,0.055)',
+        },
+        '& pre': {
+            margin: '0.5em 0',
+            padding: '8px 11px',
+            borderRadius: '9px',
+            overflowX: 'auto',
+            lineHeight: 1.55,
+            background: props.themeType === 'dark' ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.04)',
+        },
+        '& pre code': {
+            padding: 0,
+            background: 'transparent',
+        },
+        '& table': {
+            display: 'block',
+            maxWidth: '100%',
+            overflowX: 'auto',
+            borderCollapse: 'collapse',
+            margin: '0.5em 0',
+            fontSize: '0.92em',
+        },
+        '& th, & td': {
+            padding: '4px 9px',
+            border: `1px solid ${props.themeType === 'dark' ? 'rgba(255,255,255,0.1)' : 'rgba(15,23,42,0.1)'}`,
+            textAlign: 'left',
+        },
+        '& img': {
+            maxWidth: '100%',
+        },
         '& *': {
             '-ms-user-select': 'text',
             '-webkit-user-select': 'text',
@@ -339,6 +383,62 @@ const useStyles = createUseStyles({
     'resultFade': {
         animation: '$textFadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1)',
     },
+    'plainParagraph': {
+        'margin': '0 0 0.62em',
+        '&:last-child': {
+            marginBottom: 0,
+        },
+    },
+    'plainLine': {
+        whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere',
+    },
+    'wordHeadword': (props: IThemedStyleProps) => ({
+        fontSize: '1.2em',
+        fontWeight: 650,
+        lineHeight: 1.35,
+        letterSpacing: '-0.012em',
+        marginBottom: '1px',
+        color: props.themeType === 'dark' ? '#f8fafc' : '#0f172a',
+        overflowWrap: 'anywhere',
+    }),
+    'wordPhonetic': (props: IThemedStyleProps) => ({
+        display: 'flex',
+        alignItems: 'baseline',
+        gap: '6px',
+        marginBottom: '4px',
+        fontSize: '0.88em',
+        color: props.themeType === 'dark' ? 'rgba(203, 213, 225, 0.66)' : 'rgba(71, 85, 105, 0.72)',
+    }),
+    'wordPhoneticTag': {
+        fontSize: '11px',
+        letterSpacing: '0.02em',
+        opacity: 0.85,
+    },
+    'wordSense': {
+        display: 'flex',
+        alignItems: 'baseline',
+        gap: '7px',
+        margin: '2px 0',
+    },
+    'posTag': (props: IThemedStyleProps) => ({
+        flexShrink: 0,
+        padding: '0 6px',
+        borderRadius: '5px',
+        fontSize: '11px',
+        fontWeight: 600,
+        lineHeight: '18px',
+        fontStyle: 'italic',
+        color: props.themeType === 'dark' ? 'rgba(165, 180, 252, 0.92)' : 'rgba(79, 70, 229, 0.9)',
+        background: props.themeType === 'dark' ? 'rgba(129, 140, 248, 0.13)' : 'rgba(99, 102, 241, 0.08)',
+    }),
+    'wordLabel': (props: IThemedStyleProps) => ({
+        marginTop: '8px',
+        fontSize: '11.5px',
+        fontWeight: 600,
+        letterSpacing: '0.03em',
+        color: props.themeType === 'dark' ? 'rgba(203, 213, 225, 0.55)' : 'rgba(71, 85, 105, 0.6)',
+    }),
     'skeletonBox': {
         display: 'flex',
         flexDirection: 'column',
@@ -540,6 +640,132 @@ const useStyles = createUseStyles({
     'resizeSE': { bottom: 0, right: 0, width: 12, height: 12, cursor: 'se-resize' },
 })
 
+interface PlainResultClasses {
+    plainParagraph: string
+    plainLine: string
+    wordHeadword: string
+    wordPhonetic: string
+    wordPhoneticTag: string
+    wordSense: string
+    posTag: string
+    wordLabel: string
+}
+
+function ResultLineView({ line, caret, classes }: { line: ResultLine; caret: ReactNode; classes: PlainResultClasses }) {
+    switch (line.kind) {
+        case 'headword':
+            return (
+                <div className={classes.wordHeadword}>
+                    {line.text}
+                    {caret}
+                </div>
+            )
+        case 'phonetic':
+            return (
+                <div className={classes.wordPhonetic}>
+                    {line.tag && <span className={classes.wordPhoneticTag}>{line.tag}</span>}
+                    <span>{line.text}</span>
+                    {caret}
+                </div>
+            )
+        case 'sense':
+            return (
+                <div className={classes.wordSense}>
+                    <span className={classes.posTag}>{line.pos}</span>
+                    <span>
+                        {line.text}
+                        {caret}
+                    </span>
+                </div>
+            )
+        case 'label':
+            return (
+                <div className={classes.wordLabel}>
+                    {line.text}
+                    {caret}
+                </div>
+            )
+        default:
+            return (
+                <div className={classes.plainLine}>
+                    {line.text}
+                    {caret}
+                </div>
+            )
+    }
+}
+
+/**
+ * A plain-text result: every line break kept, blank lines as paragraph
+ * spacing, and dictionary entries given a light structure. The streaming
+ * caret follows the last character.
+ */
+function PlainResult({
+    paragraphs,
+    caretClassName,
+    classes,
+}: {
+    paragraphs: ResultLine[][]
+    caretClassName?: string
+    classes: PlainResultClasses
+}) {
+    if (paragraphs.length === 0) {
+        return caretClassName ? <span className={caretClassName} /> : null
+    }
+    const lastParagraph = paragraphs.length - 1
+    return (
+        <>
+            {paragraphs.map((paragraph, pi) => (
+                <div key={pi} className={classes.plainParagraph}>
+                    {paragraph.map((line, li) => (
+                        <ResultLineView
+                            key={li}
+                            line={line}
+                            classes={classes}
+                            caret={
+                                caretClassName && pi === lastParagraph && li === paragraph.length - 1 ? (
+                                    <span className={caretClassName} />
+                                ) : null
+                            }
+                        />
+                    ))}
+                </div>
+            ))}
+        </>
+    )
+}
+
+/**
+ * Where Rust placed the popup relative to the selection, in physical pixels
+ * (payload of `inline-lookup-shown`). The popup keeps that edge anchored as
+ * its content grows, until the user moves it.
+ */
+export interface InlinePlacement {
+    placement: 'below' | 'above'
+    anchorX: number
+    /** Placed above: the popup's bottom edge sits `gap` above this line. */
+    anchorTop: number
+    /** Placed below: the popup's top edge sits `gap` below this line. */
+    anchorBottom: number
+    gap: number
+    workX: number
+    workY: number
+    workWidth: number
+    workHeight: number
+    scale: number
+}
+
+const MIN_WIDTH = 340
+const MAX_WIDTH = 580
+const MIN_HEIGHT = 124
+const MAX_HEIGHT = 560
+// Physical pixels of slack when checking whether the popup still sits where it was put.
+const ANCHOR_SLACK = 3
+
+function clamp(value: number, min: number, max: number) {
+    return Math.min(max, Math.max(min, value))
+}
+
 export interface InlineLookupProps {
     translatedText?: string
     originalText?: string
@@ -549,9 +775,14 @@ export interface InlineLookupProps {
     provider?: string
     isLoading?: boolean
     errorMessage?: string
+    /** The action's `outputRenderingFormat`: only 'markdown' is rendered as Markdown. */
+    renderFormat?: string
+    /** The result is a dictionary entry for a single word. */
+    isWordMode?: boolean
     pinned?: boolean
     exiting?: boolean
     enterTick?: number
+    placement?: InlinePlacement | null
     onSwitchMode?: (mode: string) => void
     onRetry?: () => void
     onOpenSettings?: () => void
@@ -569,9 +800,12 @@ export function InlineLookup({
     provider = '',
     isLoading = false,
     errorMessage = '',
+    renderFormat,
+    isWordMode = false,
     pinned = false,
     exiting = false,
     enterTick = 0,
+    placement = null,
     onSwitchMode,
     onRetry,
     onOpenSettings,
@@ -633,59 +867,131 @@ export function InlineLookup({
         })
     }, [activeMode, enterTick])
 
-    // Auto-fit transparent Tauri window height smoothly around card + shadow padding,
-    // preserving user-resized width while keeping the popup cleanly inside the monitor work area.
+    // Fit the transparent window to the card as its content changes. Width is
+    // the user's; height follows the content. A popup placed below the
+    // selection grows downwards (and flips above it when it no longer fits);
+    // one placed above grows upwards, its bottom edge staying just above the
+    // selection. Once the user moves the popup it is only kept on screen.
+    // Bounds change in one native call, so no frame shows a half-applied move.
+    const anchorRef = useRef<{ side: 'below' | 'above'; top: number; bottom: number; gap: number } | null>(null)
+    // While dormant (closing, hidden, or never shown) Rust owns the bounds.
+    const dormantRef = useRef(true)
+    const scheduleFitRef = useRef<() => void>(() => undefined)
+
     useEffect(() => {
         if (!isDesktop || !frameRef.current) return
         const el = frameRef.current
         let rafId = 0
-        let lastAppliedH = 0
-        const observer = new ResizeObserver(() => {
-            cancelAnimationFrame(rafId)
-            rafId = requestAnimationFrame(async () => {
-                try {
-                    const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow')
-                    const appWindow = WebviewWindow.getCurrent()
-                    const scale = await appWindow.scaleFactor()
-                    const inner = await appWindow.innerSize()
-                    const currentLogicalW = Math.max(296, Math.min(580, Math.round(inner.width / scale)))
-                    const h = Math.max(118, Math.min(560, Math.ceil(el.offsetHeight)))
-                    if (Math.abs(h - lastAppliedH) < 2) return
-                    lastAppliedH = h
-                    await appWindow.setSize(new LogicalSize(currentLogicalW, h))
+        let running = false
+        let queued = false
+        let disposed = false
 
-                    const { currentMonitor } = await import('@tauri-apps/api/window')
-                    const mon = await currentMonitor()
-                    if (!mon) return
-                    const pos = await appWindow.outerPosition()
-                    const work = mon.workArea
-                    const physH = Math.ceil(h * scale)
-                    const physW = Math.ceil(currentLogicalW * scale)
-                    const maxBottom = work.position.y + work.size.height
-                    const maxRight = work.position.x + work.size.width
+        const fitOnce = async () => {
+            if (dormantRef.current) return
+            const [{ getCurrentWebviewWindow }, { currentMonitor }, { commands }] = await Promise.all([
+                import('@tauri-apps/api/webviewWindow'),
+                import('@tauri-apps/api/window'),
+                import('@/tauri/bindings'),
+            ])
+            const appWindow = getCurrentWebviewWindow()
+            const [scale, size, pos, monitor] = await Promise.all([
+                appWindow.scaleFactor(),
+                appWindow.outerSize(),
+                appWindow.outerPosition(),
+                currentMonitor(),
+            ])
+            if (dormantRef.current) return
+            const width = Math.round(clamp(Math.round(size.width / scale), MIN_WIDTH, MAX_WIDTH) * scale)
+            const height = Math.ceil(clamp(Math.ceil(el.offsetHeight), MIN_HEIGHT, MAX_HEIGHT) * scale)
+            const work = monitor?.workArea
+            let { x, y } = pos
 
-                    let nextX = pos.x
-                    let nextY = pos.y
-                    if (pos.x + physW > maxRight) {
-                        nextX = Math.max(work.position.x, maxRight - physW)
-                    }
-                    if (pos.y + physH > maxBottom) {
-                        nextY = Math.max(work.position.y, maxBottom - physH)
-                    }
-                    if (nextX !== pos.x || nextY !== pos.y) {
-                        await appWindow.setPosition(new PhysicalPosition(nextX, nextY))
-                    }
-                } catch {
-                    // ignore transient resize errors
+            const anchor = anchorRef.current
+            if (anchor) {
+                const belowTop = anchor.bottom + anchor.gap
+                const aboveBottom = anchor.top - anchor.gap
+                const anchored =
+                    anchor.side === 'below'
+                        ? Math.abs(pos.y - belowTop) <= ANCHOR_SLACK
+                        : Math.abs(pos.y + size.height - aboveBottom) <= ANCHOR_SLACK
+                if (!anchored) {
+                    anchorRef.current = null
+                } else if (anchor.side === 'above') {
+                    y = aboveBottom - height
+                } else if (
+                    work &&
+                    belowTop + height > work.position.y + work.size.height &&
+                    aboveBottom - height >= work.position.y
+                ) {
+                    anchor.side = 'above'
+                    y = aboveBottom - height
                 }
+            }
+            if (work) {
+                const right = work.position.x + work.size.width
+                const bottom = work.position.y + work.size.height
+                if (x + width > right) x = Math.max(work.position.x, right - width)
+                if (y + height > bottom) y = Math.max(work.position.y, bottom - height)
+                if (y < work.position.y) y = work.position.y
+            }
+            if (x === pos.x && y === pos.y && Math.abs(width - size.width) < 2 && Math.abs(height - size.height) < 2) {
+                return
+            }
+            await commands.setInlineLookupBounds(x, y, width, height)
+        }
+
+        const fit = async () => {
+            if (running) {
+                queued = true
+                return
+            }
+            running = true
+            try {
+                do {
+                    queued = false
+                    await fitOnce()
+                } while (queued && !disposed)
+            } catch {
+                // ignore transient resize errors
+            } finally {
+                running = false
+            }
+        }
+
+        const schedule = () => {
+            cancelAnimationFrame(rafId)
+            rafId = requestAnimationFrame(() => {
+                void fit()
             })
-        })
+        }
+        scheduleFitRef.current = schedule
+        const observer = new ResizeObserver(schedule)
         observer.observe(el)
         return () => {
+            disposed = true
+            scheduleFitRef.current = () => undefined
             cancelAnimationFrame(rafId)
             observer.disconnect()
         }
     }, [isDesktop])
+
+    useEffect(() => {
+        dormantRef.current = exiting || enterTick === 0
+    }, [exiting, enterTick])
+
+    // Every show brings a fresh placement; fit to it even if the content
+    // height did not change (Rust sized the window for the skeleton).
+    useEffect(() => {
+        anchorRef.current = placement
+            ? {
+                  side: placement.placement,
+                  top: placement.anchorTop,
+                  bottom: placement.anchorBottom,
+                  gap: placement.gap,
+              }
+            : null
+        scheduleFitRef.current()
+    }, [placement, enterTick])
 
     const handleResize = useCallback(
         async (direction: 'North' | 'South' | 'East' | 'West' | 'SouthEast') => {
@@ -769,6 +1075,15 @@ export function InlineLookup({
     }, [activeMode, sourceLang, targetLang])
 
     const trimmedSource = originalText.trim()
+
+    // Remounting a SpeakerIcon stops its playback: speech never outlives the
+    // popup closing, a new selection, or a mode switch.
+    const speakerKey = `${enterTick}|${trimmedSource}|${activeMode}|${exiting}`
+
+    const resultParagraphs = useMemo(
+        () => (renderFormat === 'markdown' ? [] : parseResultParagraphs(translatedText, isWordMode)),
+        [renderFormat, translatedText, isWordMode]
+    )
 
     return (
         <div className={styles.frame} ref={frameRef}>
@@ -938,6 +1253,7 @@ export function InlineLookup({
                                     title='朗读原文'
                                 >
                                     <SpeakerIcon
+                                        key={speakerKey}
                                         size={13}
                                         lang={sourceLang}
                                         text={trimmedSource}
@@ -986,8 +1302,18 @@ export function InlineLookup({
                         </div>
                     ) : (
                         <div className={styles.resultFade}>
-                            {translatedText && <Markdown>{translatedText}</Markdown>}
-                            {isLoading && <span className={styles.caret} />}
+                            {renderFormat === 'markdown' ? (
+                                <>
+                                    {translatedText && <Markdown>{translatedText}</Markdown>}
+                                    {isLoading && <span className={styles.caret} />}
+                                </>
+                            ) : (
+                                <PlainResult
+                                    paragraphs={resultParagraphs}
+                                    caretClassName={isLoading ? styles.caret : undefined}
+                                    classes={styles}
+                                />
+                            )}
                             {!isLoading && errorMessage && translatedText && (
                                 <div className={styles.errorBox} style={{ marginTop: 10 }}>
                                     <div>{errorMessage}</div>
@@ -1071,6 +1397,7 @@ export function InlineLookup({
                         {translatedText && (targetLang || sourceLang) && (
                             <div className={styles.utilBtn} title='朗读译文'>
                                 <SpeakerIcon
+                                    key={speakerKey}
                                     size={13}
                                     lang={(activeMode === 'polishing' ? sourceLang : targetLang) ?? 'en'}
                                     text={translatedText}

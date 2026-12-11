@@ -1,0 +1,564 @@
+//! Global mouse hook: decides when a left-button gesture selected text, shows
+//! the floating orb next to it, and dismisses the orb again.
+//!
+//! The low-level hook procedure only timestamps events and hands them to a
+//! worker thread. Anything slower inside the hook procedure - Tauri window
+//! getters that round-trip the main thread, clipboard work - stalls every
+//! mouse event system-wide, and past `LowLevelHooksTimeout` Windows silently
+//! removes the hook.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use debug_print::debug_println;
+use mouce::common::{MouseButton, MouseEvent};
+use mouce::{Mouse, MouseActions};
+use parking_lot::Mutex;
+use tauri::Emitter;
+
+use crate::APP_HANDLE;
+
+enum HookEvent {
+    Press(i32, i32, Instant),
+    Release(i32, i32, Instant),
+    Move(i32, i32),
+    Scroll,
+}
+
+#[derive(Clone, Copy)]
+struct Orb {
+    left: i32,
+    top: i32,
+    size: i32,
+    scale: f64,
+    shown_at: Instant,
+    shown_tick: u32,
+    foreground: isize,
+    epoch: u64,
+}
+
+impl Orb {
+    fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.left && x <= self.left + self.size && y >= self.top && y <= self.top + self.size
+    }
+
+    fn distance_from_center(&self, x: i32, y: i32) -> f64 {
+        let cx = (self.left + self.size / 2) as f64;
+        let cy = (self.top + self.size / 2) as f64;
+        ((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt()
+    }
+}
+
+struct Press {
+    x: i32,
+    y: i32,
+    at: Instant,
+    on_orb: bool,
+    eligible: bool,
+    text_cursor: bool,
+}
+
+/// Mouse moves and wheel events are forwarded to the worker only while the
+/// orb is up; the rest of the time the hook procedure ignores them.
+static ORB_VISIBLE: AtomicBool = AtomicBool::new(false);
+/// `GetTickCount` of the latest mouse event. Input newer than this that
+/// `GetLastInputInfo` reports came from the keyboard.
+static LAST_MOUSE_TICK: AtomicU32 = AtomicU32::new(0);
+/// Bumped by every press: a selection read still pending for an older
+/// gesture is dropped, so a triple click reads only once.
+static GESTURE: AtomicU64 = AtomicU64::new(0);
+/// Bumped by every orb shown, so a fade-out never hides a newer orb.
+static ORB_EPOCH: AtomicU64 = AtomicU64::new(0);
+static ORB: Mutex<Option<Orb>> = Mutex::new(None);
+static ORB_TEXT: Mutex<String> = Mutex::new(String::new());
+static READING: Mutex<()> = Mutex::new(());
+
+const ORB_OFFSET: i32 = 10;
+/// Logical half-height allowed for the text line a selection ended on.
+const LINE_ALLOWANCE: f64 = 14.0;
+const ORB_LOGICAL_SIZE: f64 = 36.0;
+const ORB_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
+const ORB_LEAVE_DISTANCE: f64 = 120.0;
+const ORB_FADE: Duration = Duration::from_millis(150);
+const DRAG_MIN_DISTANCE: f64 = 10.0;
+const DRAG_MIN_DURATION: Duration = Duration::from_millis(120);
+const DRAG_READ_DELAY: Duration = Duration::from_millis(40);
+const MULTI_CLICK_READ_DELAY_MAX: u64 = 220;
+
+pub fn bind_mouse_hook() {
+    if cfg!(target_os = "linux") {
+        // The mouse hook needs root on Linux.
+        println!("mouse event hook skipped in linux!");
+        return;
+    }
+
+    let (tx, rx) = channel::<HookEvent>();
+    std::thread::Builder::new()
+        .name("selection-hook-worker".into())
+        .spawn(move || worker(rx))
+        .expect("failed to start the selection hook worker");
+
+    let mut mouse_manager = Mouse::new();
+    let hook_result = mouse_manager.hook(Box::new(move |event| on_hook_event(&tx, event)));
+    match hook_result {
+        Ok(_) => println!("mouse event Hooked!"),
+        Err(e) => println!("Error: {}", e),
+    }
+    // Keep the hook installed for the lifetime of the process.
+    std::mem::forget(mouse_manager);
+}
+
+/// Runs inside the low-level hook procedure: no locks, no window calls.
+fn on_hook_event(tx: &Sender<HookEvent>, event: &MouseEvent) {
+    LAST_MOUSE_TICK.store(platform::tick_count(), Ordering::Relaxed);
+    match event {
+        MouseEvent::Press(MouseButton::Left) => {
+            if let Some((x, y)) = platform::cursor_pos() {
+                let _ = tx.send(HookEvent::Press(x, y, Instant::now()));
+            }
+        }
+        MouseEvent::Release(MouseButton::Left) => {
+            if let Some((x, y)) = platform::cursor_pos() {
+                let _ = tx.send(HookEvent::Release(x, y, Instant::now()));
+            }
+        }
+        MouseEvent::AbsoluteMove(x, y) if ORB_VISIBLE.load(Ordering::Relaxed) => {
+            let _ = tx.send(HookEvent::Move(*x, *y));
+        }
+        MouseEvent::Scroll(_) if ORB_VISIBLE.load(Ordering::Relaxed) => {
+            let _ = tx.send(HookEvent::Scroll);
+        }
+        _ => {}
+    }
+}
+
+fn worker(rx: Receiver<HookEvent>) {
+    let mut press: Option<Press> = None;
+    let mut last_press: Option<(i32, i32, Instant)> = None;
+    let mut clicks = 0u32;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(60)) {
+            Ok(HookEvent::Press(x, y, at)) => {
+                GESTURE.fetch_add(1, Ordering::AcqRel);
+                let orb = *ORB.lock();
+                let on_orb = orb.map(|o| o.contains(x, y)).unwrap_or(false);
+                if orb.is_some() && !on_orb {
+                    fade_out_orb();
+                }
+                let (dbl_ms, dbl_w, dbl_h) = platform::double_click_metrics();
+                clicks = match last_press {
+                    Some((lx, ly, lt))
+                        if at.duration_since(lt) <= Duration::from_millis(dbl_ms as u64)
+                            && (x - lx).abs() <= dbl_w / 2
+                            && (y - ly).abs() <= dbl_h / 2 =>
+                    {
+                        clicks + 1
+                    }
+                    _ => 1,
+                };
+                last_press = Some((x, y, at));
+                let eligible = !on_orb && icons_enabled() && platform::press_target_eligible(x, y);
+                press = Some(Press {
+                    x,
+                    y,
+                    at,
+                    on_orb,
+                    eligible,
+                    text_cursor: eligible && platform::cursor_suggests_text(),
+                });
+            }
+            Ok(HookEvent::Release(x, y, at)) => {
+                if let Some(p) = press.take() {
+                    on_release(p, x, y, at, clicks);
+                }
+            }
+            Ok(HookEvent::Move(x, y)) => {
+                let orb = *ORB.lock();
+                if let Some(orb) = orb {
+                    if orb.distance_from_center(x, y) > ORB_LEAVE_DISTANCE * orb.scale {
+                        fade_out_orb();
+                    }
+                }
+            }
+            Ok(HookEvent::Scroll) => {
+                if ORB.lock().is_some() {
+                    fade_out_orb();
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        orb_housekeeping();
+    }
+}
+
+fn icons_enabled() -> bool {
+    crate::config::get_config()
+        .ok()
+        .and_then(|c| c.always_show_icons)
+        .unwrap_or(true)
+}
+
+fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
+    if p.on_orb {
+        let orb = *ORB.lock();
+        if let Some(orb) = orb.filter(|o| o.contains(x, y)) {
+            activate_orb(orb, x, y);
+        }
+        return;
+    }
+    if !p.eligible {
+        return;
+    }
+    let distance = (((x - p.x).pow(2) + (y - p.y).pow(2)) as f64).sqrt();
+    let is_drag = distance >= DRAG_MIN_DISTANCE && at.duration_since(p.at) >= DRAG_MIN_DURATION;
+    let is_multi_click = clicks >= 2 && distance < DRAG_MIN_DISTANCE;
+    if !is_drag && !is_multi_click {
+        return;
+    }
+    // Text selection happens under a text cursor; window drags, file
+    // rubber-banding and game input do not.
+    if !p.text_cursor && !platform::cursor_suggests_text() {
+        return;
+    }
+    if platform::foreground_is_own_process() {
+        return;
+    }
+    let delay = if is_multi_click {
+        // Leave room for one more click: a triple click selects the
+        // paragraph, and only that last gesture is read.
+        let (dbl_ms, _, _) = platform::double_click_metrics();
+        Duration::from_millis((dbl_ms as u64).min(MULTI_CLICK_READ_DELAY_MAX))
+    } else {
+        DRAG_READ_DELAY
+    };
+    let gesture = GESTURE.load(Ordering::Acquire);
+    std::thread::spawn(move || {
+        std::thread::sleep(delay);
+        if GESTURE.load(Ordering::Acquire) != gesture {
+            return;
+        }
+        let _reading = READING.lock();
+        if GESTURE.load(Ordering::Acquire) != gesture {
+            return;
+        }
+        let text = crate::selection::read_selected_text();
+        if text.trim().is_empty() || GESTURE.load(Ordering::Acquire) != gesture {
+            return;
+        }
+        // The source app is still in front: remember it for "insert".
+        crate::insertion::remember_active_window();
+        *ORB_TEXT.lock() = text;
+        show_orb(x, y);
+    });
+}
+
+fn show_orb(x: i32, y: i32) {
+    let scale = platform::scale_at(x, y);
+    let epoch = ORB_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    *ORB.lock() = Some(Orb {
+        left: x + ORB_OFFSET,
+        top: y + ORB_OFFSET,
+        size: (ORB_LOGICAL_SIZE * scale).round() as i32,
+        scale,
+        shown_at: Instant::now(),
+        shown_tick: platform::tick_count(),
+        foreground: platform::foreground_window(),
+        epoch,
+    });
+    ORB_VISIBLE.store(true, Ordering::Release);
+    crate::windows::show_thumb(x, y);
+}
+
+/// Hides the orb with its exit animation.
+fn fade_out_orb() {
+    let Some(orb) = ORB.lock().take() else {
+        return;
+    };
+    ORB_VISIBLE.store(false, Ordering::Release);
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit_to(crate::windows::THUMB_WIN_NAME, "thumb-hide", ());
+    }
+    let epoch = orb.epoch;
+    std::thread::spawn(move || {
+        std::thread::sleep(ORB_FADE);
+        if ORB_EPOCH.load(Ordering::Acquire) == epoch {
+            crate::windows::close_thumb();
+        }
+    });
+}
+
+/// Hides the orb at once: the user acted on it, or a hotkey lookup started.
+pub fn dismiss_orb_now() {
+    let had_orb = ORB.lock().take().is_some();
+    ORB_VISIBLE.store(false, Ordering::Release);
+    if had_orb {
+        crate::windows::close_thumb();
+    }
+}
+
+/// Opens the lookup for the orb clicked at (x, y). The selection ended where
+/// the orb was shown from; the popup keeps clear of that line, opening below
+/// the orb or above the selection.
+fn activate_orb(orb: Orb, x: i32, y: i32) {
+    let text = ORB_TEXT.lock().clone();
+    dismiss_orb_now();
+    if text.trim().is_empty() {
+        return;
+    }
+    let selection_y = orb.top - ORB_OFFSET;
+    let line = (LINE_ALLOWANCE * orb.scale).round() as i32;
+    let anchor = crate::windows::LookupAnchor {
+        x,
+        top: selection_y - line,
+        bottom: y.max(selection_y + line),
+    };
+    crate::windows::open_lookup_with_text(text, Some(anchor));
+}
+
+fn orb_housekeeping() {
+    let Some(orb) = *ORB.lock() else {
+        return;
+    };
+    if !icons_enabled() {
+        dismiss_orb_now();
+        return;
+    }
+    let hovered = platform::cursor_pos()
+        .map(|(x, y)| orb.contains(x, y))
+        .unwrap_or(false);
+    if orb.shown_at.elapsed() >= ORB_IDLE_TIMEOUT && !hovered {
+        debug_println!("[orb] idle timeout");
+        fade_out_orb();
+        return;
+    }
+    let foreground = platform::foreground_window();
+    if foreground != orb.foreground && !platform::window_is_own(foreground) {
+        debug_println!("[orb] foreground changed");
+        fade_out_orb();
+        return;
+    }
+    if platform::keyboard_used_since(orb.shown_tick, LAST_MOUSE_TICK.load(Ordering::Relaxed)) {
+        debug_println!("[orb] typing");
+        fade_out_orb();
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod platform {
+    use ::windows::core::PCWSTR;
+    use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use ::windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    use ::windows::Win32::System::SystemInformation::GetTickCount;
+    use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetDoubleClickTime, GetLastInputInfo, LASTINPUTINFO,
+    };
+    use ::windows::Win32::UI::Shell::{
+        SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    };
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
+        GetWindowThreadProcessId, LoadCursorW, SendMessageTimeoutW, WindowFromPoint, CURSORINFO,
+        GA_ROOT, HTCLIENT, SMTO_ABORTIFHUNG, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_NCHITTEST,
+    };
+    use once_cell::sync::OnceCell;
+
+    const HTTRANSPARENT: isize = -1;
+
+    pub fn tick_count() -> u32 {
+        unsafe { GetTickCount() }
+    }
+
+    pub fn cursor_pos() -> Option<(i32, i32)> {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point) }.ok()?;
+        Some((point.x, point.y))
+    }
+
+    pub fn double_click_metrics() -> (u32, i32, i32) {
+        unsafe {
+            (
+                GetDoubleClickTime(),
+                GetSystemMetrics(SM_CXDOUBLECLK).max(4),
+                GetSystemMetrics(SM_CYDOUBLECLK).max(4),
+            )
+        }
+    }
+
+    pub fn foreground_window() -> isize {
+        unsafe { GetForegroundWindow() }.0 as isize
+    }
+
+    fn window_pid(hwnd: HWND) -> u32 {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        pid
+    }
+
+    pub fn window_is_own(hwnd: isize) -> bool {
+        hwnd != 0 && window_pid(HWND(hwnd as _)) == std::process::id()
+    }
+
+    pub fn foreground_is_own_process() -> bool {
+        window_is_own(foreground_window())
+    }
+
+    /// An exclusive full-screen game or presentation mode. `QUNS_BUSY` is
+    /// deliberately not included: Windows reports it for any borderless
+    /// full-screen window on any monitor (a video on the second screen, a
+    /// full-screen reader), where selecting text should still work.
+    fn user_is_in_exclusive_fullscreen_or_presentation() -> bool {
+        match unsafe { SHQueryUserNotificationState() } {
+            Ok(state) => state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE,
+            Err(_) => false,
+        }
+    }
+
+    /// Whether a left press at (x, y) can start a text selection: it lands
+    /// in another app's client area (not a title bar, border or scroll bar)
+    /// and no exclusive full-screen game or presentation is running.
+    pub fn press_target_eligible(x: i32, y: i32) -> bool {
+        if user_is_in_exclusive_fullscreen_or_presentation() {
+            return false;
+        }
+        unsafe {
+            let point = POINT { x, y };
+            let hwnd = WindowFromPoint(point);
+            if hwnd.0.is_null() {
+                return false;
+            }
+            if window_pid(GetAncestor(hwnd, GA_ROOT)) == std::process::id() {
+                return false;
+            }
+            let lparam = LPARAM((((y as u16 as u32) << 16) | (x as u16 as u32)) as i32 as isize);
+            let mut result = 0usize;
+            let answered = SendMessageTimeoutW(
+                hwnd,
+                WM_NCHITTEST,
+                WPARAM(0),
+                lparam,
+                SMTO_ABORTIFHUNG,
+                40,
+                Some(&mut result),
+            );
+            if answered.0 == 0 {
+                // No answer in time: do not block a selection on it.
+                return true;
+            }
+            let hit = result as isize;
+            hit == HTCLIENT as isize || hit == HTTRANSPARENT
+        }
+    }
+
+    /// Whether the current cursor is one a text selection can start or end
+    /// under: the I-beam, or an app's own cursor (the reverse arrow of an
+    /// editor's line-selection margin is one). The standard pointers - arrow,
+    /// hand, resize, cross, busy - mean a window drag, a file rubber band, a
+    /// link or a drawing tool; a hidden cursor means a game or a video.
+    pub fn cursor_suggests_text() -> bool {
+        // IDC_ARROW, WAIT, CROSS, UPARROW, SIZENWSE, SIZENESW, SIZEWE, SIZENS,
+        // SIZEALL, NO, HAND, APPSTARTING, HELP, PIN, PERSON.
+        const NON_TEXT_CURSORS: [u16; 15] = [
+            32512, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650,
+            32651, 32671, 32672,
+        ];
+        static NON_TEXT: OnceCell<Vec<isize>> = OnceCell::new();
+        let non_text = NON_TEXT.get_or_init(|| {
+            NON_TEXT_CURSORS
+                .iter()
+                .filter_map(|&id| {
+                    unsafe { LoadCursorW(None, PCWSTR(id as usize as *const u16)) }.ok()
+                })
+                .map(|cursor| cursor.0 as isize)
+                .filter(|&handle| handle != 0)
+                .collect()
+        });
+        let mut info = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetCursorInfo(&mut info) }.is_err() {
+            return false;
+        }
+        const CURSOR_SHOWING: u32 = 0x1;
+        let handle = info.hCursor.0 as isize;
+        info.flags.0 & CURSOR_SHOWING != 0 && handle != 0 && !non_text.contains(&handle)
+    }
+
+    pub fn scale_at(x: i32, y: i32) -> f64 {
+        unsafe {
+            let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+            if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_err() {
+                return 1.0;
+            }
+            dpi_x.max(96) as f64 / 96.0
+        }
+    }
+
+    /// Whether input arrived after `since_tick` that was not a mouse event,
+    /// i.e. the user typed.
+    pub fn keyboard_used_since(since_tick: u32, last_mouse_tick: u32) -> bool {
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
+            return false;
+        }
+        let after = |a: u32, b: u32| (a.wrapping_sub(b) as i32) > 0;
+        after(info.dwTime, since_tick.wrapping_add(50))
+            && after(info.dwTime, last_mouse_tick.wrapping_add(40))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod platform {
+    use std::time::Instant;
+
+    use once_cell::sync::Lazy;
+
+    static START: Lazy<Instant> = Lazy::new(Instant::now);
+
+    pub fn tick_count() -> u32 {
+        START.elapsed().as_millis() as u32
+    }
+
+    pub fn cursor_pos() -> Option<(i32, i32)> {
+        crate::windows::get_mouse_location().ok()
+    }
+
+    pub fn double_click_metrics() -> (u32, i32, i32) {
+        (500, 8, 8)
+    }
+
+    pub fn foreground_window() -> isize {
+        0
+    }
+
+    pub fn window_is_own(_hwnd: isize) -> bool {
+        false
+    }
+
+    pub fn foreground_is_own_process() -> bool {
+        false
+    }
+
+    pub fn press_target_eligible(_x: i32, _y: i32) -> bool {
+        true
+    }
+
+    pub fn cursor_suggests_text() -> bool {
+        true
+    }
+
+    pub fn scale_at(_x: i32, _y: i32) -> f64 {
+        1.0
+    }
+
+    pub fn keyboard_used_since(_since_tick: u32, _last_mouse_tick: u32) -> bool {
+        false
+    }
+}

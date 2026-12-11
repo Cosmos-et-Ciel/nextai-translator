@@ -19,6 +19,16 @@ const useStyles = createUseStyles({
             transform: 'scale(1) translateY(0)',
         },
     },
+    '@keyframes orbExit': {
+        '0%': {
+            opacity: 1,
+            transform: 'scale(1)',
+        },
+        '100%': {
+            opacity: 0,
+            transform: 'scale(0.6)',
+        },
+    },
     '@keyframes haloPulse': {
         '0%, 100%': {
             opacity: 0.45,
@@ -72,6 +82,10 @@ const useStyles = createUseStyles({
             },
         }
     },
+    'orbLeaving': {
+        animation: '$orbExit 130ms cubic-bezier(0.4, 0, 1, 1) forwards !important',
+        pointerEvents: 'none',
+    },
     'halo': (props: IThemedStyleProps) => ({
         position: 'absolute',
         inset: '-2px',
@@ -95,6 +109,8 @@ export function ThumbWindow() {
     const { theme, themeType } = useTheme()
     const styles = useStyles({ theme, themeType })
     const [tick, setTick] = useState(0)
+    // Rust asks for the exit animation, then hides the window once it ends.
+    const [leaving, setLeaving] = useState(false)
 
     useEffect(() => {
         document.documentElement.style.background = 'transparent'
@@ -107,9 +123,17 @@ export function ThumbWindow() {
     useEffect(() => {
         let unlisten: UnlistenFn | undefined
         ;(async () => {
-            unlisten = await listen('thumb-shown', () => {
+            const unlistenShown = await listen('thumb-shown', () => {
+                setLeaving(false)
                 setTick((n) => n + 1)
             })
+            const unlistenHide = await listen('thumb-hide', () => {
+                setLeaving(true)
+            })
+            unlisten = () => {
+                unlistenShown()
+                unlistenHide()
+            }
         })()
         return () => {
             unlisten?.()
@@ -120,7 +144,7 @@ export function ThumbWindow() {
 
     return (
         <div className={styles.stage}>
-            <div key={tick} className={styles.orb} title='NextAI 划词翻译'>
+            <div key={tick} className={`${styles.orb} ${leaving ? styles.orbLeaving : ''}`} title='NextAI 划词翻译'>
                 <div className={styles.halo} />
                 <svg className={styles.glyph} width='15' height='15' viewBox='0 0 24 24' fill='none'>
                     <defs>

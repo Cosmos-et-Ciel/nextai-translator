@@ -1137,6 +1137,11 @@ function InnerTranslator(props: IInnerTranslatorProps) {
     const [editableText, setEditableText] = useState('')
     const [tokenCount, setTokenCount] = useState(0)
     const [translatedText, setTranslatedText] = useState('')
+    // The source text `translatedText` belongs to. While a new selection waits
+    // for language detection, editableText is already new but translatedText
+    // is still the previous result; the inline popup uses this to tell them apart.
+    const [resultSourceText, setResultSourceText] = useState('')
+    const [resultMode, setResultMode] = useState<string | undefined>()
     const [translatedLines, setTranslatedLines] = useState<string[]>([])
     const [speakingOutputRange, setSpeakingOutputRange] = useState<[number, number]>()
     const [isWordMode, setIsWordMode] = useState(false)
@@ -1333,9 +1338,15 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         done: boolean
         isLoading: boolean
         error: string
+        runText: string
+        runMode?: string
+        renderFormat?: string
+        isWordMode: boolean
     }>({
         text: '',
         originalText: '',
+        runText: '',
+        isWordMode: false,
         actionMode: 'translate',
         actionName: 'Translate',
         provider: '',
@@ -1364,6 +1375,12 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             done,
             isLoading,
             error: errorMessage,
+            // Which source and mode `text` belongs to: the popup shows a result
+            // only for the source and mode it is currently displaying.
+            runText: resultSourceText,
+            runMode: resultMode,
+            renderFormat: activateAction?.outputRenderingFormat,
+            isWordMode,
         }
         inlineLookupSnapshotRef.current = payload
         import('@tauri-apps/api/event').then(({ emitTo }) => {
@@ -1381,7 +1398,11 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         translateDeps.provider,
         activateAction?.mode,
         activateAction?.name,
+        activateAction?.outputRenderingFormat,
         settings.provider,
+        resultSourceText,
+        resultMode,
+        isWordMode,
     ])
 
     // Bidirectional control bridge from the minimalist floating lookup popup
@@ -1414,7 +1435,9 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 try {
                     const { commands } = await import('@/tauri/bindings')
                     await commands.showTranslatorWindowCommand()
-                    await commands.hideInlineLookupWindow()
+                    // Let the popup play its exit and go dormant, so its next
+                    // show never starts from a stale visible frame.
+                    await emitTo('inline_lookup', 'inline-lookup-dismiss', {})
                 } catch (e) {
                     console.error(e)
                 }
@@ -1666,6 +1689,8 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 setActionStr(actionStr)
                 resetStreamBuffer()
                 setTranslatedText('')
+                setResultSourceText(text)
+                setResultMode(action.mode)
                 setErrorMessage('')
                 startLoading()
             }
@@ -1823,6 +1848,8 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             setTargetLang(item.targetLang)
             setEditableText(item.text)
             setTranslatedText(item.translatedText)
+            setResultSourceText(item.text)
+            setResultMode(matchedAction?.mode ?? item.actionMode)
             setActionStr('')
             setErrorMessage('')
             setShowWordbookButtons(false)
@@ -1971,6 +1998,8 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             setTargetLang(entry.targetLang)
             setEditableText(entry.text)
             setTranslatedText(entry.translatedText)
+            setResultSourceText(entry.text)
+            setResultMode(matchedAction?.mode ?? entry.actionMode)
             setIsWordMode(entry.isWordMode)
             setActionStr('')
             setErrorMessage('')
@@ -2243,6 +2272,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
 
     const clearTranslation = () => {
         setTranslatedText('')
+        setResultSourceText('')
         setTranslateDeps((v) => {
             return {
                 ...v,

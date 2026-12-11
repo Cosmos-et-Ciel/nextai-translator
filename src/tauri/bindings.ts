@@ -92,6 +92,19 @@ export const commands = {
     async hideInlineLookupWindow(): Promise<void> {
         await TAURI_INVOKE('hide_inline_lookup_window')
     },
+    /**
+     * Hides the popup after its exit animation, unless a newer show happened
+     * meanwhile (`show_seq` 0: the popup never learned its show, hide anyway).
+     */
+    async dismissInlineLookupWindow(showSeq: number): Promise<void> {
+        await TAURI_INVOKE('dismiss_inline_lookup_window', { showSeq })
+    },
+    /**
+     * Moves and resizes the popup atomically, in physical pixels.
+     */
+    async setInlineLookupBounds(x: number, y: number, width: number, height: number): Promise<void> {
+        await TAURI_INVOKE('set_inline_lookup_bounds', { x, y, width, height })
+    },
     async showInlineLookupWindowCommand(): Promise<void> {
         await TAURI_INVOKE('show_inline_lookup_window_command')
     },

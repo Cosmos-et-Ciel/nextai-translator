@@ -9,7 +9,6 @@ use active_win_pos_rs::get_active_window;
 use cocoa::appkit::NSWindow;
 use debug_print::debug_println;
 use enigo::*;
-use get_selected_text::get_selected_text;
 use mouse_position::mouse_position::Mouse;
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -124,6 +123,9 @@ pub fn get_translator_window_always_on_top() -> bool {
 #[tauri::command]
 #[specta::specta]
 pub async fn show_translator_window_with_selected_text_command() {
+    // The hotkey and the orb lead to the same lookup; an orb left over from
+    // an earlier selection must not linger next to the result.
+    crate::mouse_hook::dismiss_orb_now();
     remember_active_window();
     let config = config::get_config().ok();
     let restore_previous_position = config
@@ -134,22 +136,15 @@ pub async fn show_translator_window_with_selected_text_command() {
         .as_ref()
         .and_then(|conf| conf.use_compact_lookup)
         .unwrap_or(true);
-    let read_selected_text = || -> String {
-        match get_selected_text() {
-            Ok(text) => text,
-            Err(e) => {
-                eprintln!("Error getting selected text natively: {}", e);
-                String::new()
-            }
-        }
-    };
 
-    let selected_text = read_selected_text();
+    // Reading the selection waits on the target app's copy; keep that wait
+    // off the async runtime's worker threads.
+    let selected_text = tauri::async_runtime::spawn_blocking(crate::selection::read_selected_text)
+        .await
+        .unwrap_or_default();
 
     if use_compact && !selected_text.trim().is_empty() {
-        let window = show_inline_lookup_window(false, true, true);
-        utils::send_text(selected_text);
-        let _ = window.set_focus();
+        open_compact_lookup(selected_text);
         return;
     }
 
@@ -1148,6 +1143,146 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
     window
 }
 
+/// Logical height of the popup while it shows the loading skeleton. Placement
+/// is decided with this height, not with the size the previous result left.
+const INLINE_SKELETON_HEIGHT: f64 = 236.0;
+const INLINE_MIN_WIDTH: f64 = 340.0;
+const INLINE_MAX_WIDTH: f64 = 580.0;
+const INLINE_DEFAULT_WIDTH: f64 = 412.0;
+
+/// Counts popup shows. A close the popup asks for is honoured only while the
+/// show it was closing is still the latest one.
+static INLINE_SHOW_SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Logical allowance for the text line the cursor rests on: a popup placed
+/// from the cursor keeps this far from it, so it never covers that line.
+const INLINE_LINE_ALLOWANCE: f64 = 14.0;
+
+/// The span the popup must stay clear of, in physical pixels: it opens with
+/// its top below `bottom`, or with its bottom above `top`.
+#[derive(Clone, Copy)]
+pub struct LookupAnchor {
+    pub x: i32,
+    pub top: i32,
+    pub bottom: i32,
+}
+
+/// Set by the caller that knows where the selection is (the orb), taken by
+/// the next placement. Without it the popup is placed around the cursor.
+static PENDING_ANCHOR: std::sync::Mutex<Option<LookupAnchor>> = std::sync::Mutex::new(None);
+
+/// Where the popup was placed relative to the selection, in physical pixels.
+/// The popup keeps this edge anchored while its content grows.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InlinePlacement {
+    placement: &'static str,
+    anchor_x: i32,
+    anchor_top: i32,
+    anchor_bottom: i32,
+    gap: i32,
+    work_x: i32,
+    work_y: i32,
+    work_width: i32,
+    work_height: i32,
+    scale: f64,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InlineShownPayload {
+    show_seq: u32,
+    placement: Option<InlinePlacement>,
+}
+
+/// Moves and resizes in one step, so the popup never shows an intermediate
+/// frame at the new size but the old position (or the reverse).
+fn set_window_bounds(window: &tauri::WebviewWindow, x: i32, y: i32, width: i32, height: i32) {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            let hwnd = windows::Win32::Foundation::HWND(hwnd.0);
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            unsafe {
+                // Crossing onto a monitor with another DPI makes the window
+                // rescale itself; the second call pins the exact bounds.
+                let _ = SetWindowPos(hwnd, None, x, y, width, height, flags);
+                let _ = SetWindowPos(hwnd, None, x, y, width, height, flags);
+            }
+            return;
+        }
+    }
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+    let _ = window.set_size(PhysicalSize::new(width.max(1) as u32, height.max(1) as u32));
+}
+
+/// Places the popup under the selection (or above it when there is no room
+/// below), sized for the loading skeleton on the monitor under the cursor.
+fn place_inline_lookup_window(window: &tauri::WebviewWindow) -> Option<InlinePlacement> {
+    let (mouse_x, mouse_y) = get_mouse_location().ok()?;
+    let monitor = get_current_monitor();
+    let scale = monitor.scale_factor();
+    let pending = PENDING_ANCHOR
+        .lock()
+        .ok()
+        .and_then(|mut anchor| anchor.take());
+    let anchor = pending.unwrap_or_else(|| {
+        let (mut x, mut y) = (mouse_x, mouse_y);
+        if cfg!(target_os = "macos") {
+            let physical = LogicalPosition::new(x as f64, y as f64).to_physical::<i32>(scale);
+            x = physical.x;
+            y = physical.y;
+        }
+        let line = (INLINE_LINE_ALLOWANCE * scale).round() as i32;
+        LookupAnchor {
+            x,
+            top: y - line,
+            bottom: y + line,
+        }
+    });
+    let work = monitor.work_area();
+    let (work_x, work_y) = (work.position.x, work.position.y);
+    let (work_width, work_height) = (work.size.width as i32, work.size.height as i32);
+
+    let current_scale = window.scale_factor().unwrap_or(scale);
+    let logical_width = window
+        .inner_size()
+        .map(|size| size.width as f64 / current_scale)
+        .unwrap_or(INLINE_DEFAULT_WIDTH)
+        .clamp(INLINE_MIN_WIDTH, INLINE_MAX_WIDTH);
+    let width = (logical_width * scale).round() as i32;
+    let height = (INLINE_SKELETON_HEIGHT * scale).round() as i32;
+    let lead = (24.0 * scale).round() as i32;
+    let gap = (6.0 * scale).round() as i32;
+
+    let x = (anchor.x - lead).clamp(work_x, (work_x + work_width - width).max(work_x));
+    let below_y = anchor.bottom + gap;
+    let (placement, y) = if below_y + height <= work_y + work_height {
+        ("below", below_y.max(work_y))
+    } else {
+        (
+            "above",
+            (anchor.top - gap - height).clamp(work_y, (work_y + work_height - height).max(work_y)),
+        )
+    };
+    set_window_bounds(window, x, y, width, height);
+    Some(InlinePlacement {
+        placement,
+        anchor_x: anchor.x,
+        anchor_top: anchor.top,
+        anchor_bottom: anchor.bottom,
+        gap,
+        work_x,
+        work_y,
+        work_width,
+        work_height,
+        scale,
+    })
+}
+
 pub fn show_inline_lookup_window(
     _center: bool,
     to_mouse_position: bool,
@@ -1156,49 +1291,12 @@ pub fn show_inline_lookup_window(
     let window = get_inline_lookup_window();
     let keep_position =
         window.is_visible().unwrap_or(false) && window.is_always_on_top().unwrap_or(false);
-    if to_mouse_position && !keep_position {
-        let (mouse_logical_x, mouse_logical_y): (i32, i32) = get_mouse_location().unwrap();
-        let scale_factor = window.scale_factor().unwrap_or(1.0);
-        let current_monitor = get_current_monitor();
-        let work_area = current_monitor.work_area();
-        let monitor_physical_size = work_area.size;
-        let monitor_physical_position = work_area.position;
-        let window_physical_size = window.outer_size().unwrap_or_default();
-
-        let mut mouse_physical_position = PhysicalPosition::new(mouse_logical_x, mouse_logical_y);
-        if cfg!(target_os = "macos") {
-            mouse_physical_position =
-                LogicalPosition::new(mouse_logical_x as f64, mouse_logical_y as f64)
-                    .to_physical(scale_factor);
-        }
-
-        // Offset slightly left so the visible glass card aligns nicely under cursor
-        let horizontal_lead = (24.0 * scale_factor).round() as i32;
-        let mut window_physical_position = PhysicalPosition::new(
-            mouse_physical_position.x - horizontal_lead,
-            mouse_physical_position.y,
-        );
-
-        // Horizontal: clamp inside work area
-        let min_x = monitor_physical_position.x;
-        let max_x = monitor_physical_position.x + (monitor_physical_size.width as i32)
-            - (window_physical_size.width as i32);
-        window_physical_position.x = window_physical_position.x.clamp(min_x, max_x.max(min_x));
-
-        // Vertical: prefer placing right below cursor, flip above if near bottom
-        let gap = (6.0 * scale_factor).round() as i32;
-        let min_y = monitor_physical_position.y;
-        let max_y = monitor_physical_position.y + (monitor_physical_size.height as i32)
-            - (window_physical_size.height as i32);
-        let below_y = mouse_physical_position.y + gap;
-        if below_y <= max_y {
-            window_physical_position.y = below_y.max(min_y);
-        } else {
-            let above_y = mouse_physical_position.y - (window_physical_size.height as i32) - gap;
-            window_physical_position.y = above_y.clamp(min_y, max_y.max(min_y));
-        }
-        let _ = window.set_position(window_physical_position);
-    }
+    let placement = if to_mouse_position && !keep_position {
+        place_inline_lookup_window(&window)
+    } else {
+        None
+    };
+    let show_seq = INLINE_SHOW_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
     let was_pinned = window.is_always_on_top().unwrap_or(false);
     set_webview_visibility(&window, true);
     let _ = window.set_always_on_top(true);
@@ -1211,9 +1309,50 @@ pub fn show_inline_lookup_window(
         let _ = window.set_always_on_top(false);
     }
     if let Some(handle) = APP_HANDLE.get() {
-        let _ = handle.emit_to(INLINE_LOOKUP_WIN_NAME, "inline-lookup-shown", ());
+        let _ = handle.emit_to(
+            INLINE_LOOKUP_WIN_NAME,
+            "inline-lookup-shown",
+            InlineShownPayload {
+                show_seq,
+                placement,
+            },
+        );
     }
     window
+}
+
+/// Shows `text` in the compact popup. Shared by the orb, the selection
+/// hotkey and the local IPC server.
+pub fn open_compact_lookup(text: String) {
+    open_compact_lookup_at(text, None);
+}
+
+/// Like `open_compact_lookup`, keeping the popup clear of `anchor`.
+pub fn open_compact_lookup_at(text: String, anchor: Option<LookupAnchor>) {
+    if let Ok(mut pending) = PENDING_ANCHOR.lock() {
+        *pending = anchor;
+    }
+    // Deliver the text first: the popup is already showing the new source
+    // and its skeleton by the time it becomes visible.
+    utils::send_text(text);
+    let window = show_inline_lookup_window(false, true, true);
+    let _ = window.set_focus();
+}
+
+/// Shows `text` in the compact popup, or in the full window when the user
+/// turned the popup off.
+pub fn open_lookup_with_text(text: String, anchor: Option<LookupAnchor>) {
+    let use_compact = config::get_config()
+        .ok()
+        .and_then(|c| c.use_compact_lookup)
+        .unwrap_or(true);
+    if use_compact {
+        open_compact_lookup_at(text, anchor);
+    } else {
+        let window = show_translator_window(false, true, false);
+        utils::send_text(text);
+        let _ = window.set_focus();
+    }
 }
 
 pub fn close_inline_lookup_window() {
@@ -1230,6 +1369,29 @@ pub fn close_inline_lookup_window() {
 #[specta::specta]
 pub async fn hide_inline_lookup_window() {
     close_inline_lookup_window();
+}
+
+/// Hides the popup after its exit animation, unless a newer show happened
+/// meanwhile (`show_seq` 0: the popup never learned its show, hide anyway).
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_inline_lookup_window(show_seq: u32) {
+    if show_seq != 0 && show_seq != INLINE_SHOW_SEQ.load(Ordering::Acquire) {
+        return;
+    }
+    close_inline_lookup_window();
+}
+
+/// Moves and resizes the popup atomically, in physical pixels.
+#[tauri::command]
+#[specta::specta]
+pub fn set_inline_lookup_bounds(x: i32, y: i32, width: u32, height: u32) {
+    if let Some(window) = APP_HANDLE
+        .get()
+        .and_then(|handle| handle.get_webview_window(INLINE_LOOKUP_WIN_NAME))
+    {
+        set_window_bounds(&window, x, y, width as i32, height as i32);
+    }
 }
 
 #[tauri::command]
