@@ -47,6 +47,62 @@ struct Orb {
     active_at: Instant,
     foreground: isize,
     epoch: u64,
+    rules: OrbRules,
+}
+
+/// The optional ways for the orb to hide, read from the settings when it
+/// appears; all off by default. A left click elsewhere and another window
+/// coming to the front always hide it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct OrbRules {
+    /// The cursor has not come near the orb for this long.
+    idle: Option<Duration>,
+    /// Logical distance from the orb and its selection that counts as
+    /// moving on.
+    leave_distance: Option<f64>,
+    scroll: bool,
+    keyboard: bool,
+    /// Right and middle clicks.
+    other_buttons: bool,
+}
+
+impl OrbRules {
+    fn from_config(config: &crate::config::Config) -> Self {
+        let on = |flag: Option<bool>| flag.unwrap_or(false);
+        let number = |value: Option<f64>, default: f64, min: f64, max: f64| {
+            value
+                .filter(|v| v.is_finite())
+                .unwrap_or(default)
+                .clamp(min, max)
+        };
+        Self {
+            idle: on(config.orb_hide_on_idle).then(|| {
+                Duration::from_secs_f64(number(
+                    config.orb_idle_seconds,
+                    ORB_IDLE_TIMEOUT_DEFAULT,
+                    1.0,
+                    600.0,
+                ))
+            }),
+            leave_distance: on(config.orb_hide_on_leave).then(|| {
+                number(
+                    config.orb_leave_distance,
+                    ORB_LEAVE_DISTANCE_DEFAULT,
+                    40.0,
+                    2000.0,
+                )
+            }),
+            scroll: on(config.orb_hide_on_scroll),
+            keyboard: on(config.orb_hide_on_keyboard),
+            other_buttons: on(config.orb_hide_on_other_buttons),
+        }
+    }
+
+    fn current() -> Self {
+        crate::config::get_config()
+            .map(|config| Self::from_config(&config))
+            .unwrap_or_default()
+    }
 }
 
 impl Orb {
@@ -109,15 +165,31 @@ const ORB_LOGICAL_SIZE: f64 = 36.0;
 /// Logical distance from the cursor to the orb, sideways and down (or up),
 /// enough to clear the I-beam and the text line under it.
 const ORB_SIDE_OFFSET: f64 = 8.0;
+/// Logical gap between the selected text and the orb's hit box when it sits
+/// beside the selection (the disc is drawn 2px inside that box).
+const ORB_BESIDE_GAP: f64 = 2.0;
+/// Logical slack around the selection's rectangles within which the mouse
+/// must have been let go for them to be trusted.
+const SELECTION_RECT_SLACK: f64 = 32.0;
+/// After the orb appears, checks whether an app's own selection toolbar
+/// came up under it, for toolbars that show a moment after the selection.
+/// The last one is for Chromium apps, whose accessibility tree can take a
+/// moment to fill in after the first query (Antigravity, VS Code).
+const ORB_AVOID_RECHECKS: [Duration; 3] = [
+    Duration::from_millis(250),
+    Duration::from_millis(400),
+    Duration::from_millis(600),
+];
 const ORB_LINE_OFFSET: f64 = 10.0;
-/// The orb fades once the cursor has not come near it for this long.
-const ORB_IDLE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Seconds without the cursor coming near the orb before it fades, when
+/// that rule is on.
+const ORB_IDLE_TIMEOUT_DEFAULT: f64 = 8.0;
 /// Logical distance from the orb's centre within which cursor movement
 /// counts as heading for it, restarting the idle timeout.
 const ORB_NEAR_DISTANCE: f64 = 64.0;
 /// Logical distance from the orb and its selection past which the cursor
-/// has moved on.
-const ORB_LEAVE_DISTANCE: f64 = 160.0;
+/// has moved on, when that rule is on.
+const ORB_LEAVE_DISTANCE_DEFAULT: f64 = 160.0;
 /// How often the worker checks the idle timeout, the foreground window and
 /// the keyboard while the orb is up.
 const ORB_HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(40);
@@ -233,7 +305,10 @@ fn worker(rx: Receiver<HookEvent>) {
                     let Some(orb) = guard.as_mut() else {
                         continue;
                     };
-                    if orb.distance_from_zone(x, y) > ORB_LEAVE_DISTANCE * orb.scale {
+                    let left = orb.rules.leave_distance.is_some_and(|distance| {
+                        orb.distance_from_zone(x, y) > distance * orb.scale
+                    });
+                    if left {
                         None
                     } else {
                         if orb.distance_from_center(x, y) <= ORB_NEAR_DISTANCE * orb.scale {
@@ -250,9 +325,15 @@ fn worker(rx: Receiver<HookEvent>) {
                     }
                 }
             }
-            Ok(HookEvent::Scroll | HookEvent::OtherPress) => {
-                if ORB.lock().is_some() {
-                    debug_println!("[orb] scroll or other button");
+            Ok(HookEvent::Scroll) => {
+                if ORB.lock().is_some_and(|orb| orb.rules.scroll) {
+                    debug_println!("[orb] scroll");
+                    fade_out_orb();
+                }
+            }
+            Ok(HookEvent::OtherPress) => {
+                if ORB.lock().is_some_and(|orb| orb.rules.other_buttons) {
+                    debug_println!("[orb] right or middle click");
                     fade_out_orb();
                 }
             }
@@ -338,14 +419,36 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
             }
             (Some(text), crate::selection::focus_has_caret())
         };
+        let lines = if orb_beside_selection() {
+            crate::selection::selection_lines()
+        } else {
+            None
+        };
         if GESTURE.load(Ordering::Acquire) != gesture {
             return;
         }
         // The source app is still in front: remember it for "insert".
         crate::insertion::remember_active_window();
         *ORB_TEXT.lock() = text;
-        show_orb(press, (x, y), is_multi_click, editable);
+        show_orb(press, (x, y), is_multi_click, editable, lines);
     });
+}
+
+/// The orb goes beside the selected text, not where the mouse was let go.
+fn orb_beside_selection() -> bool {
+    crate::config::get_config()
+        .ok()
+        .and_then(|c| c.orb_position)
+        .map(|position| position != "cursor")
+        .unwrap_or(true)
+}
+
+/// The orb keeps off apps' own selection toolbars and other windows.
+fn orb_avoids_toolbars() -> bool {
+    crate::config::get_config()
+        .ok()
+        .and_then(|c| c.orb_avoid_toolbars)
+        .unwrap_or(true)
 }
 
 /// The user listed the app under (x, y) as one that never shows the orb.
@@ -413,29 +516,229 @@ fn orb_origin(
     (left, top)
 }
 
-fn show_orb(press: (i32, i32), release: (i32, i32), multi_click: bool, editable: bool) {
+/// Where the orb could go beside a cursor-placed selection: `orb_origin`
+/// first, then the other side of the release point.
+fn cursor_candidates(
+    press: (i32, i32),
+    release: (i32, i32),
+    multi_click: bool,
+    scale: f64,
+    work: Option<(i32, i32, i32, i32)>,
+) -> Vec<(i32, i32)> {
+    let size = (ORB_LOGICAL_SIZE * scale).round() as i32;
+    let side = (ORB_SIDE_OFFSET * scale).round() as i32;
+    let off_line = (ORB_LINE_OFFSET * scale).round() as i32;
+    let (x, y) = release;
+    let mut spots = vec![orb_origin(press, release, multi_click, scale, work)];
+    for spot in [
+        (x + side, y + off_line),
+        (x - side - size, y - off_line - size),
+    ] {
+        let spot = clamp_to_work(spot, size, work);
+        if !spots.contains(&spot) {
+            spots.push(spot);
+        }
+    }
+    spots
+}
+
+fn clamp_to_work(spot: (i32, i32), size: i32, work: Option<(i32, i32, i32, i32)>) -> (i32, i32) {
+    match work {
+        Some((left, top, right, bottom)) => (
+            spot.0.clamp(left, (right - size).max(left)),
+            spot.1.clamp(top, (bottom - size).max(top)),
+        ),
+        None => spot,
+    }
+}
+
+/// The selection's rectangles, if the mouse was let go on or near them:
+/// some apps report rectangles for something else, or in other units.
+fn trusted_lines(
+    lines: Option<Vec<(i32, i32, i32, i32)>>,
+    release: (i32, i32),
+    scale: f64,
+) -> Option<Vec<(i32, i32, i32, i32)>> {
+    let lines = lines?;
+    let (left, top, right, bottom) = union_of(&lines)?;
+    let slack = (SELECTION_RECT_SLACK * scale).round() as i32;
+    let (x, y) = release;
+    (x >= left - slack && x <= right + slack && y >= top - slack && y <= bottom + slack)
+        .then_some(lines)
+}
+
+fn union_of(lines: &[(i32, i32, i32, i32)]) -> Option<(i32, i32, i32, i32)> {
+    let first = *lines.first()?;
+    Some(lines.iter().fold(first, |a, r| {
+        (a.0.min(r.0), a.1.min(r.1), a.2.max(r.2), a.3.max(r.3))
+    }))
+}
+
+/// Where the orb could go beside a selection whose rectangles are `lines`
+/// (reading order), best first: just after its end on its last line, under
+/// that end, above its start, before its start. Spots that do not fit on
+/// the work area are left out; with none left, the first one is clamped.
+fn selection_candidates(
+    lines: &[(i32, i32, i32, i32)],
+    scale: f64,
+    work: Option<(i32, i32, i32, i32)>,
+) -> Vec<(i32, i32)> {
+    let size = (ORB_LOGICAL_SIZE * scale).round() as i32;
+    let gap = (ORB_BESIDE_GAP * scale).round() as i32;
+    let (Some(&first), Some(&last)) = (lines.first(), lines.last()) else {
+        return Vec::new();
+    };
+    let middle = |line: (i32, i32, i32, i32)| (line.1 + line.3) / 2 - size / 2;
+    let spots = [
+        (last.2 + gap, middle(last)),
+        (last.2 - size, last.3 + gap),
+        (first.0, first.1 - gap - size),
+        (first.0 - gap - size, middle(first)),
+    ];
+    let fits = |&(x, y): &(i32, i32)| match work {
+        Some((left, top, right, bottom)) => {
+            x >= left && y >= top && x + size <= right && y + size <= bottom
+        }
+        None => true,
+    };
+    let mut out: Vec<(i32, i32)> = Vec::new();
+    for spot in spots.iter().filter(|spot| fits(spot)) {
+        if !out.contains(spot) {
+            out.push(*spot);
+        }
+    }
+    if out.is_empty() {
+        out.push(clamp_to_work(spots[0], size, work));
+    }
+    out
+}
+
+/// Whether something other than the selection's own text is where an orb
+/// at `spot` would be: another window (a popup, another app's toolbar), or
+/// one of the app's own controls such as an editor's selection toolbar.
+fn spot_taken(spot: (i32, i32), size: i32, scale: f64, app: isize) -> bool {
+    let inset = (4.0 * scale).round() as i32;
+    let (left, top, right, bottom) = (
+        spot.0 + inset,
+        spot.1 + inset,
+        spot.0 + size - inset,
+        spot.1 + size - inset,
+    );
+    let points = [
+        (spot.0 + size / 2, spot.1 + size / 2),
+        (left, top),
+        (right, top),
+        (left, bottom),
+        (right, bottom),
+    ];
+    if app != 0
+        && points
+            .iter()
+            .any(|&(x, y)| platform::foreign_window_at(x, y, app))
+    {
+        return true;
+    }
+    crate::selection::app_controls_at(&points)
+}
+
+/// Moves a shown orb off an app's selection toolbar that came up under it
+/// after it appeared.
+fn recheck_orb_spot(epoch: u64, candidates: Vec<(i32, i32)>) {
+    std::thread::spawn(move || {
+        for delay in ORB_AVOID_RECHECKS {
+            std::thread::sleep(delay);
+            let Some(orb) = *ORB.lock() else {
+                return;
+            };
+            if orb.epoch != epoch {
+                return;
+            }
+            // Never pull the orb from under the cursor.
+            if ORB_HOVERED.load(Ordering::Acquire) {
+                continue;
+            }
+            let current = (orb.left, orb.top);
+            if !spot_taken(current, orb.size, orb.scale, orb.foreground) {
+                continue;
+            }
+            let Some(&next) = candidates.iter().find(|&&spot| {
+                spot != current && !spot_taken(spot, orb.size, orb.scale, orb.foreground)
+            }) else {
+                continue;
+            };
+            {
+                let mut guard = ORB.lock();
+                let Some(moved) = guard.as_mut().filter(|o| o.epoch == epoch) else {
+                    return;
+                };
+                moved.left = next.0;
+                moved.top = next.1;
+            }
+            debug_println!("[orb] moved off a toolbar");
+            let window_size =
+                (crate::windows::THUMB_WINDOW_LOGICAL_SIZE * orb.scale).round() as i32;
+            let margin = (window_size - orb.size) / 2;
+            let from = ((current.0 - next.0).signum(), (current.1 - next.1).signum());
+            crate::windows::show_thumb(next.0 - margin, next.1 - margin, window_size, from);
+            // Faded while it moved: hide the window it showed again.
+            let still_up = ORB.lock().is_some_and(|o| o.epoch == epoch);
+            if !still_up && ORB_EPOCH.load(Ordering::Acquire) == epoch {
+                crate::windows::close_thumb();
+                return;
+            }
+            if let Some((x, y)) = platform::cursor_pos() {
+                if let Some(orb) = *ORB.lock() {
+                    set_orb_hovered(orb.contains(x, y));
+                }
+            }
+        }
+    });
+}
+
+fn show_orb(
+    press: (i32, i32),
+    release: (i32, i32),
+    multi_click: bool,
+    editable: bool,
+    lines: Option<Vec<(i32, i32, i32, i32)>>,
+) {
     let (x, y) = release;
     let scale = platform::scale_at(x, y);
-    let (left, top) = orb_origin(
-        press,
-        release,
-        multi_click,
-        scale,
-        platform::work_area_at(x, y),
-    );
-    let line = (LINE_ALLOWANCE * scale).round() as i32;
-    let (sel_top, sel_bottom) = if multi_click {
-        (y - line, y + line)
-    } else {
-        (press.1.min(y) - line, press.1.max(y) + line)
+    let work = platform::work_area_at(x, y);
+    let size = (ORB_LOGICAL_SIZE * scale).round() as i32;
+    let lines = trusted_lines(lines, release, scale);
+    let candidates = match &lines {
+        Some(lines) => selection_candidates(lines, scale, work),
+        None => cursor_candidates(press, release, multi_click, scale, work),
     };
-    let (sel_left, sel_right) = if multi_click {
-        (x - line, x + line)
+    let foreground = platform::foreground_window();
+    let avoid = orb_avoids_toolbars();
+    let (left, top) = if avoid {
+        candidates
+            .iter()
+            .copied()
+            .find(|&spot| !spot_taken(spot, size, scale, foreground))
+            .unwrap_or(candidates[0])
     } else {
-        (press.0.min(x), press.0.max(x))
+        candidates[0]
+    };
+    let line = (LINE_ALLOWANCE * scale).round() as i32;
+    let (sel_left, sel_top, sel_right, sel_bottom) = match lines.as_deref().and_then(union_of) {
+        Some(bounds) => bounds,
+        None if multi_click => (x - line, y - line, x + line, y + line),
+        None => (
+            press.0.min(x),
+            press.1.min(y) - line,
+            press.0.max(x),
+            press.1.max(y) + line,
+        ),
+    };
+    // The disc slides in from the end of the selection, or from the cursor.
+    let emerge = match lines.as_deref().and_then(|lines| lines.last()) {
+        Some(&(_, line_top, line_right, line_bottom)) => (line_right, (line_top + line_bottom) / 2),
+        None => release,
     };
     let epoch = ORB_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
-    let size = (ORB_LOGICAL_SIZE * scale).round() as i32;
     let orb = Orb {
         left,
         top,
@@ -447,12 +750,15 @@ fn show_orb(press: (i32, i32), release: (i32, i32), multi_click: bool, editable:
         sel_bottom,
         editable,
         active_at: Instant::now(),
-        foreground: platform::foreground_window(),
+        foreground,
         epoch,
+        rules: OrbRules::current(),
     };
-    // Keys still down now (a Shift that extended the selection) are not
-    // typing until they are let go.
-    platform::start_key_watch();
+    if orb.rules.keyboard {
+        // Keys still down now (a Shift that extended the selection) are not
+        // typing until they are let go.
+        platform::start_key_watch();
+    }
     *ORB.lock() = Some(orb);
     ORB_HOVERED.store(false, Ordering::Release);
     ORB_VISIBLE.store(true, Ordering::Release);
@@ -460,10 +766,13 @@ fn show_orb(press: (i32, i32), release: (i32, i32), multi_click: bool, editable:
     let window_size = (crate::windows::THUMB_WINDOW_LOGICAL_SIZE * scale).round() as i32;
     let margin = (window_size - size) / 2;
     let (cx, cy) = orb.center();
-    let from = ((x - cx).signum(), (y - cy).signum());
+    let from = ((emerge.0 - cx).signum(), (emerge.1 - cy).signum());
     crate::windows::show_thumb(left - margin, top - margin, window_size, from);
     if let Some((x, y)) = platform::cursor_pos() {
         set_orb_hovered(orb.contains(x, y));
+    }
+    if avoid && candidates.len() > 1 {
+        recheck_orb_spot(epoch, candidates);
     }
 }
 
@@ -577,7 +886,12 @@ fn orb_housekeeping() {
     let hovered = platform::cursor_pos()
         .map(|(x, y)| orb.contains(x, y))
         .unwrap_or(false);
-    if orb.active_at.elapsed() >= ORB_IDLE_TIMEOUT && !hovered {
+    if orb
+        .rules
+        .idle
+        .is_some_and(|idle| orb.active_at.elapsed() >= idle)
+        && !hovered
+    {
         debug_println!("[orb] idle timeout");
         fade_out_orb();
         return;
@@ -596,7 +910,7 @@ fn orb_housekeeping() {
             return;
         }
     }
-    if platform::key_pressed_since_watch() {
+    if orb.rules.keyboard && platform::key_pressed_since_watch() {
         debug_println!("[orb] typing");
         fade_out_orb();
     }
@@ -656,6 +970,21 @@ mod platform {
 
     pub fn foreground_is_own_process() -> bool {
         window_is_own(foreground_window())
+    }
+
+    /// Whether a window other than `app` (a top-level window) and our own
+    /// is the one at (x, y).
+    pub fn foreign_window_at(x: i32, y: i32, app: isize) -> bool {
+        unsafe {
+            let window = WindowFromPoint(POINT { x, y });
+            if window.0.is_null() {
+                return false;
+            }
+            let root = GetAncestor(window, GA_ROOT);
+            let root = if root.0.is_null() { window } else { root };
+            let root = root.0 as isize;
+            root != app && !window_is_own(root)
+        }
     }
 
     /// An exclusive full-screen game or presentation mode. `QUNS_BUSY` is
@@ -881,6 +1210,10 @@ mod platform {
         false
     }
 
+    pub fn foreign_window_at(_x: i32, _y: i32, _app: isize) -> bool {
+        false
+    }
+
     pub fn press_target_eligible(_x: i32, _y: i32) -> bool {
         true
     }
@@ -912,7 +1245,8 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_blocked_app, orb_origin, Orb};
+    use super::{is_blocked_app, orb_origin, selection_candidates, trusted_lines, Orb, OrbRules};
+    use std::time::Duration;
     use std::time::Instant;
 
     #[test]
@@ -998,6 +1332,7 @@ mod tests {
             active_at: Instant::now(),
             foreground: 0,
             epoch: 1,
+            rules: OrbRules::default(),
         };
         // Back over the selected text, and on the orb itself.
         assert_eq!(orb.distance_from_zone(120, 200), 0.0);
@@ -1006,5 +1341,63 @@ mod tests {
         assert_eq!(orb.distance_from_zone(518, 328), 100.0);
         // Well below the text: moved on.
         assert!(orb.distance_from_zone(120, 400) > 160.0);
+    }
+
+    #[test]
+    fn the_orb_sits_just_after_the_selection_end() {
+        // One word on a 20px line, ending at x = 300.
+        let lines = [(240, 200, 300, 220)];
+        let spots = selection_candidates(&lines, 1.0, WORK);
+        // After the end, centred on the line; then under the end; then
+        // above the start; then before it.
+        assert_eq!(spots[0], (302, 192));
+        assert_eq!(spots[1], (264, 222));
+        assert_eq!(spots[2], (240, 162));
+        assert_eq!(spots[3], (202, 192));
+        // Ending at the right edge of the screen: the spot after it is out.
+        let lines = [(1800, 200, 1910, 220)];
+        assert_eq!(selection_candidates(&lines, 1.0, WORK)[0], (1874, 222));
+        // A multi-line selection: after the end of its last line, above
+        // the start of its first.
+        let lines = [(500, 100, 900, 120), (40, 120, 200, 140)];
+        let spots = selection_candidates(&lines, 1.0, WORK);
+        assert_eq!(spots[0], (202, 112));
+        assert!(spots.contains(&(500, 62)));
+    }
+
+    #[test]
+    fn selection_rects_far_from_the_mouse_are_not_trusted() {
+        let lines = Some(vec![(240, 200, 300, 220)]);
+        assert!(trusted_lines(lines.clone(), (298, 210), 1.0).is_some());
+        assert!(trusted_lines(lines.clone(), (330, 245), 1.0).is_some());
+        assert!(trusted_lines(lines, (900, 600), 1.0).is_none());
+        assert!(trusted_lines(Some(vec![]), (0, 0), 1.0).is_none());
+    }
+
+    #[test]
+    fn orb_rules_are_off_unless_turned_on() {
+        let config = crate::config::Config::default();
+        assert_eq!(OrbRules::from_config(&config), OrbRules::default());
+
+        let config = crate::config::Config {
+            orb_hide_on_idle: Some(true),
+            orb_idle_seconds: None,
+            orb_hide_on_leave: Some(true),
+            orb_leave_distance: Some(5.0),
+            orb_hide_on_keyboard: Some(true),
+            ..Default::default()
+        };
+        let rules = OrbRules::from_config(&config);
+        assert_eq!(rules.idle, Some(Duration::from_secs(8)));
+        // Clamped: a distance that small would hide it on the first move.
+        assert_eq!(rules.leave_distance, Some(40.0));
+        assert!(rules.keyboard && !rules.scroll && !rules.other_buttons);
+
+        // A value without its switch does nothing.
+        let config = crate::config::Config {
+            orb_idle_seconds: Some(3.0),
+            ..Default::default()
+        };
+        assert_eq!(OrbRules::from_config(&config).idle, None);
     }
 }

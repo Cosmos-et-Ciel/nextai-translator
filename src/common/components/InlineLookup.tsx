@@ -186,21 +186,35 @@ const useStyles = createUseStyles({
         pointerEvents: 'none',
         zIndex: 6,
     },
-    'header': (props: IThemedStyleProps) => ({
+    // Pin and close float in the card's top-right corner; the result's
+    // first line wraps around them (`cornerSpacer`). Over scrolled text
+    // their backing hides what is underneath.
+    'cornerActions': (props: IThemedStyleProps) => ({
+        position: 'absolute',
+        top: '7px',
+        right: '7px',
+        zIndex: 6,
         display: 'flex',
         alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: '8px',
-        padding: '10px 10px 8px 12px',
+        gap: '1px',
+        padding: '1px',
+        borderRadius: '9px',
+        background: props.themeType === 'dark' ? 'rgba(26, 27, 34, 0.94)' : 'rgba(255, 255, 255, 0.94)',
+    }),
+    'cornerSpacer': {
+        float: 'right',
+        width: '42px',
+        height: '18px',
+        marginLeft: '6px',
+    },
+    // The footer's empty space moves the window; a double click opens the
+    // full translator.
+    'footerSpacer': {
+        flex: 1,
+        alignSelf: 'stretch',
+        minWidth: '8px',
         cursor: 'move',
         touchAction: 'none',
-        userSelect: 'none',
-        borderBottom: `1px solid ${props.themeType === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.055)'}`,
-    }),
-    'headerSpacer': {
-        flex: 1,
-        height: '26px',
-        minWidth: '12px',
     },
     'modeTrack': (props: IThemedStyleProps) => ({
         position: 'relative',
@@ -233,9 +247,9 @@ const useStyles = createUseStyles({
         'zIndex': 1,
         'border': 'none',
         'background': 'transparent',
-        'padding': '4px 9px',
+        'padding': '3.5px 7.5px',
         'borderRadius': '7.5px',
-        'fontSize': '12px',
+        'fontSize': '11.5px',
         'fontWeight': 500,
         'lineHeight': 1.2,
         'cursor': 'pointer',
@@ -253,24 +267,18 @@ const useStyles = createUseStyles({
         color: `${props.themeType === 'dark' ? '#ffffff' : '#1e1b4b'} !important`,
         fontWeight: 600,
     }),
-    'headerActions': {
-        display: 'flex',
-        alignItems: 'center',
-        gap: '3px',
-        flexShrink: 0,
-    },
     'iconBtn': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
         return {
             'display': 'inline-flex',
             'alignItems': 'center',
             'justifyContent': 'center',
-            'width': '26px',
-            'height': '26px',
+            'width': '24px',
+            'height': '24px',
             'borderRadius': '8px',
             'border': 'none',
             'background': 'transparent',
-            'color': isDark ? 'rgba(203, 213, 225, 0.66)' : 'rgba(71, 85, 105, 0.68)',
+            'color': isDark ? 'rgba(203, 213, 225, 0.58)' : 'rgba(71, 85, 105, 0.6)',
             'cursor': 'pointer',
             'transition': 'background 160ms ease, color 160ms ease, transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1)',
             '&:hover': {
@@ -479,60 +487,6 @@ const useStyles = createUseStyles({
             props.themeType === 'dark' ? 'rgba(99, 102, 241, 0.18)' : 'rgba(99, 102, 241, 0.09)'
         } !important`,
     }),
-    'thinkBlock': {
-        marginBottom: '10px',
-    },
-    'thinkRow': (props: IThemedStyleProps) => {
-        const isDark = props.themeType === 'dark'
-        return {
-            'display': 'inline-flex',
-            'alignItems': 'center',
-            'gap': '6px',
-            'padding': '2px 7px 2px 4px',
-            'marginLeft': '-4px',
-            'border': 'none',
-            'borderRadius': '7px',
-            'background': 'transparent',
-            'fontFamily': 'inherit',
-            'fontSize': '12px',
-            'fontWeight': 500,
-            'fontVariantNumeric': 'tabular-nums',
-            'color': isDark ? 'rgba(165, 180, 252, 0.85)' : 'rgba(79, 70, 229, 0.82)',
-            'cursor': 'pointer',
-            'transition': 'background 150ms ease',
-            '&:hover': {
-                background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.045)',
-            },
-        }
-    },
-    'thinkRowDone': (props: IThemedStyleProps) => ({
-        color: `${props.themeType === 'dark' ? 'rgba(148, 163, 184, 0.75)' : 'rgba(100, 116, 139, 0.8)'} !important`,
-    }),
-    'thinkChevron': {
-        transition: 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
-    },
-    'thinkChevronOpen': {
-        transform: 'rotate(90deg)',
-    },
-    'thinkDrawer': (props: IThemedStyleProps) => {
-        const isDark = props.themeType === 'dark'
-        return {
-            marginTop: '6px',
-            padding: '6px 10px',
-            maxHeight: '96px',
-            overflowY: 'auto',
-            overscrollBehavior: 'contain',
-            borderLeft: `2px solid ${isDark ? 'rgba(129, 140, 248, 0.35)' : 'rgba(99, 102, 241, 0.28)'}`,
-            borderRadius: '0 8px 8px 0',
-            background: isDark ? 'rgba(255, 255, 255, 0.025)' : 'rgba(15, 23, 42, 0.022)',
-            color: isDark ? 'rgba(203, 213, 225, 0.6)' : 'rgba(71, 85, 105, 0.68)',
-            fontSize: '12px',
-            lineHeight: 1.6,
-            whiteSpace: 'pre-wrap',
-            overflowWrap: 'anywhere',
-            animation: '$textFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1)',
-        }
-    },
     'resultArea': (props: IThemedStyleProps) => ({
         'padding': '14px 16px 10px',
         'minHeight': '48px',
@@ -561,6 +515,11 @@ const useStyles = createUseStyles({
         },
         '& li': {
             margin: '0.2em 0',
+        },
+        // Beside the corner buttons' spacer, boxes with a background keep
+        // clear of it instead of running underneath.
+        '& blockquote, & pre, & table': {
+            display: 'flow-root',
         },
         '& blockquote': {
             margin: '0.5em 0',
@@ -861,18 +820,18 @@ const useStyles = createUseStyles({
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            gap: '8px',
-            padding: '7px 10px 8px 12px',
+            gap: '6px',
+            padding: '6px 8px 7px 8px',
             borderTop: `1px solid ${isDark ? 'rgba(255,255,255,0.055)' : 'rgba(15,23,42,0.055)'}`,
             background: isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(15, 23, 42, 0.015)',
             userSelect: 'none',
         }
     },
-    'footerLeft': {
+    'footerRight': {
         display: 'flex',
         alignItems: 'center',
-        gap: '4px',
-        minWidth: 0,
+        gap: '1px',
+        flexShrink: 0,
     },
     'utilBtn': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
@@ -881,8 +840,9 @@ const useStyles = createUseStyles({
             'alignItems': 'center',
             'justifyContent': 'center',
             'gap': '4px',
+            'width': '26px',
             'height': '26px',
-            'padding': '0 7px',
+            'padding': 0,
             'borderRadius': '8px',
             'border': 'none',
             'background': 'transparent',
@@ -908,55 +868,6 @@ const useStyles = createUseStyles({
     }),
     'spinning': {
         animation: '$spinOnce 520ms cubic-bezier(0.4, 0, 0.2, 1)',
-    },
-    'providerTag': (props: IThemedStyleProps) => ({
-        fontSize: '10.5px',
-        fontWeight: 500,
-        color: props.themeType === 'dark' ? 'rgba(148, 163, 184, 0.55)' : 'rgba(100, 116, 139, 0.62)',
-        marginLeft: '4px',
-        whiteSpace: 'nowrap',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        maxWidth: '82px',
-    }),
-    'expandPill': (props: IThemedStyleProps) => {
-        const isDark = props.themeType === 'dark'
-        return {
-            'display': 'inline-flex',
-            'alignItems': 'center',
-            'gap': '4px',
-            'height': '26px',
-            'padding': '0 10px',
-            'borderRadius': '8px',
-            'border': `1px solid ${isDark ? 'rgba(129, 140, 248, 0.26)' : 'rgba(99, 102, 241, 0.20)'}`,
-            'background': isDark
-                ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.16) 0%, rgba(139, 92, 246, 0.14) 100%)'
-                : 'linear-gradient(135deg, rgba(99, 102, 241, 0.08) 0%, rgba(139, 92, 246, 0.06) 100%)',
-            'color': isDark ? '#c7d2fe' : '#4338ca',
-            'fontSize': '11.5px',
-            'fontWeight': 500,
-            'cursor': 'pointer',
-            'whiteSpace': 'nowrap',
-            'transition':
-                'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1), background 180ms ease, border-color 180ms ease, box-shadow 180ms ease',
-            '& svg': {
-                transition: 'transform 180ms cubic-bezier(0.34, 1.56, 0.64, 1)',
-            },
-            '&:hover': {
-                'background': isDark
-                    ? 'linear-gradient(135deg, rgba(99, 102, 241, 0.26) 0%, rgba(139, 92, 246, 0.22) 100%)'
-                    : 'linear-gradient(135deg, rgba(99, 102, 241, 0.14) 0%, rgba(139, 92, 246, 0.11) 100%)',
-                'borderColor': isDark ? 'rgba(165, 180, 252, 0.48)' : 'rgba(99, 102, 241, 0.38)',
-                'boxShadow': isDark ? '0 2px 10px rgba(99, 102, 241, 0.22)' : '0 2px 8px rgba(99, 102, 241, 0.14)',
-                'transform': 'translateY(-0.5px)',
-                '& svg': {
-                    transform: 'translate(1.5px, -1.5px)',
-                },
-            },
-            '&:active': {
-                transform: 'scale(0.95)',
-            },
-        }
     },
     'resizeHandle': {
         position: 'absolute',
@@ -1062,92 +973,10 @@ function PlainResult({
     )
 }
 
-interface ThinkingClasses {
-    thinkBlock: string
-    thinkRow: string
-    thinkRowDone: string
-    thinkChevron: string
-    thinkChevronOpen: string
-    thinkDrawer: string
-}
-
 /**
- * The model's reasoning: "思考中 · 2.4s" with the thoughts streaming in a
- * muted drawer, folded away into "已思考 3.1s" as soon as the answer starts.
- */
-function ThinkingBlock({
-    reasoning,
-    startedAt,
-    endedAt,
-    loading,
-    answering,
-    classes,
-}: {
-    reasoning: string
-    startedAt: number
-    endedAt?: number
-    loading: boolean
-    answering: boolean
-    classes: ThinkingClasses
-}) {
-    const active = endedAt === undefined && loading
-    const [open, setOpen] = useState(!answering)
-    const [now, setNow] = useState(() => Date.now())
-    const drawerRef = useRef<HTMLDivElement>(null)
-
-    useEffect(() => {
-        if (!active) return
-        const timer = window.setInterval(() => setNow(Date.now()), 100)
-        return () => window.clearInterval(timer)
-    }, [active])
-
-    useEffect(() => {
-        if (answering) setOpen(false)
-    }, [answering])
-
-    useLayoutEffect(() => {
-        const el = drawerRef.current
-        if (el && active) el.scrollTop = el.scrollHeight
-    }, [reasoning, open, active])
-
-    const seconds = Math.max(0, ((endedAt ?? now) - startedAt) / 1000).toFixed(1)
-    return (
-        <div className={classes.thinkBlock}>
-            <button
-                type='button'
-                className={`${classes.thinkRow} ${active ? '' : classes.thinkRowDone}`}
-                onClick={() => setOpen((v) => !v)}
-                aria-expanded={open}
-                title={open ? '收起思考过程' : '展开思考过程'}
-            >
-                <svg
-                    className={`${classes.thinkChevron} ${open ? classes.thinkChevronOpen : ''}`}
-                    width='10'
-                    height='10'
-                    viewBox='0 0 24 24'
-                    fill='none'
-                    stroke='currentColor'
-                    strokeWidth='2.6'
-                    strokeLinecap='round'
-                    strokeLinejoin='round'
-                >
-                    <polyline points='9 6 15 12 9 18' />
-                </svg>
-                <span>{active ? `思考中 · ${seconds}s` : `已思考 ${seconds}s`}</span>
-            </button>
-            {open && reasoning && (
-                <div ref={drawerRef} className={classes.thinkDrawer}>
-                    {reasoning.trim()}
-                </div>
-            )}
-        </div>
-    )
-}
-
-/**
- * Once the answer has started, the reasoning folds into this chip on the
- * meta line: "已思考 3.1s" (live while the model still thinks). It toggles
- * the reasoning panel under that line.
+ * The reasoning, folded into a chip on the meta line: "思考中 2.4s" while
+ * the model thinks, "已思考 3.1s" after. It opens the reasoning panel under
+ * that line only when clicked, so the popup never grows with the thoughts.
  */
 function ThinkingChip({
     startedAt,
@@ -1732,12 +1561,12 @@ export function InlineLookup({
         if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight
     }, [translatedText, reasoning, isLoading])
 
-    // The title bar moves the window only after the pointer travels 3px, so
-    // a double click (expand) is never swallowed by a drag that started.
-    const handleHeaderMouseDown = useCallback(
+    // The footer's empty space moves the window only after the pointer
+    // travels 3px, so a double click (expand) is never swallowed by a drag.
+    const handleDragMouseDown = useCallback(
         (e: React.MouseEvent) => {
             if (!isDesktop || e.button !== 0) return
-            if ((e.target as HTMLElement).closest('button')) return
+            if ((e.target as HTMLElement).closest('button, [data-no-drag]')) return
             const startX = e.screenX
             const startY = e.screenY
             const cleanup = () => {
@@ -1760,9 +1589,9 @@ export function InlineLookup({
         },
         [isDesktop]
     )
-    const handleHeaderDoubleClick = useCallback(
+    const handleDragDoubleClick = useCallback(
         (e: React.MouseEvent) => {
-            if ((e.target as HTMLElement).closest('button')) return
+            if ((e.target as HTMLElement).closest('button, [data-no-drag]')) return
             onExpand?.()
         },
         [onExpand]
@@ -1832,11 +1661,10 @@ export function InlineLookup({
 
     const hasThinking = thinkingStartedAt !== undefined
     const showLangMenuButton = Boolean(onSetTargetLang) && activeMode !== 'polishing' && Boolean(targetLang)
-    const showSkeleton = isLoading && !translatedText && !hasThinking
+    const showSkeleton = isLoading && !translatedText
     const showError = !isLoading && Boolean(errorMessage) && !translatedText
-    // The reasoning streams at the top until the answer starts, then folds
-    // into the meta line's chip.
-    const thinkingLive = hasThinking && !translatedText && !showError && longTextChars === undefined
+    const thinkingNow = hasThinking && thinkingEndedAt === undefined && isLoading
+    const showCorner = Boolean(onTogglePin || onClose)
     // A dictionary entry starts with the word itself.
     const showSourceInMeta = Boolean(trimmedSource) && !isWordMode
 
@@ -1951,43 +1779,9 @@ export function InlineLookup({
                         </>
                     )}
 
-                    {/* Minimalist Drag Header + Sliding Mode Pill Switcher */}
-                    <div
-                        data-reveal=''
-                        className={styles.header}
-                        onMouseDown={handleHeaderMouseDown}
-                        onDoubleClick={handleHeaderDoubleClick}
-                    >
-                        <div className={styles.modeTrack}>
-                            <div
-                                className={styles.modeIndicator}
-                                style={{
-                                    transform: `translateX(${indicatorStyle.left}px)`,
-                                    width: `${indicatorStyle.width}px`,
-                                    opacity: indicatorStyle.ready ? 1 : 0,
-                                }}
-                            />
-                            {MINIMAL_MODES.map((item) => {
-                                const isActive = item.mode === activeMode
-                                return (
-                                    <button
-                                        key={item.mode}
-                                        ref={(el) => {
-                                            tabRefs.current[item.mode] = el
-                                        }}
-                                        type='button'
-                                        className={`${styles.modeTab} ${isActive ? styles.modeTabActive : ''}`}
-                                        onClick={() => onSwitchMode?.(item.mode)}
-                                    >
-                                        {item.label}
-                                    </button>
-                                )
-                            })}
-                        </div>
-
-                        <div className={styles.headerSpacer} title='拖动移动窗口，双击展开完整界面' />
-
-                        <div className={styles.headerActions}>
+                    {/* Pin and close, floating in the top-right corner */}
+                    {showCorner && (
+                        <div data-reveal='' className={styles.cornerActions}>
                             {onTogglePin && (
                                 <button
                                     type='button'
@@ -2010,31 +1804,6 @@ export function InlineLookup({
                                     >
                                         <path d='M12 17v5' />
                                         <path d='M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' />
-                                    </svg>
-                                </button>
-                            )}
-                            {onExpand && (
-                                <button
-                                    type='button'
-                                    className={styles.iconBtn}
-                                    onClick={onExpand}
-                                    title='展开完整翻译界面'
-                                    aria-label='Expand full translator'
-                                >
-                                    <svg
-                                        width='14'
-                                        height='14'
-                                        viewBox='0 0 24 24'
-                                        fill='none'
-                                        stroke='currentColor'
-                                        strokeWidth='1.9'
-                                        strokeLinecap='round'
-                                        strokeLinejoin='round'
-                                    >
-                                        <polyline points='15 3 21 3 21 9' />
-                                        <polyline points='9 21 3 21 3 15' />
-                                        <line x1='21' y1='3' x2='14' y2='10' />
-                                        <line x1='3' y1='21' x2='10' y2='14' />
                                     </svg>
                                 </button>
                             )}
@@ -2062,7 +1831,7 @@ export function InlineLookup({
                                 </button>
                             )}
                         </div>
-                    </div>
+                    )}
 
                     {/* Hero Result Canvas */}
                     <div
@@ -2073,24 +1842,14 @@ export function InlineLookup({
                         onScroll={handleResultScroll}
                         style={{ fontSize: settings.fontSize ? Math.min(18, Math.max(13, settings.fontSize)) : 14.5 }}
                     >
-                        {thinkingLive && thinkingStartedAt !== undefined && (
-                            <ThinkingBlock
-                                key={`${enterTick}|${trimmedSource}|${activeMode}|${thinkingStartedAt}`}
-                                reasoning={reasoning}
-                                startedAt={thinkingStartedAt}
-                                endedAt={thinkingEndedAt}
-                                loading={isLoading}
-                                answering={Boolean(translatedText)}
-                                classes={styles}
-                            />
-                        )}
+                        {showCorner && <span className={styles.cornerSpacer} aria-hidden='true' />}
                         {longTextChars !== undefined && !isLoading ? (
                             renderLongText(longTextChars)
                         ) : showSkeleton ? (
                             <div className={styles.skeletonBox}>
                                 <div className={styles.skeletonStatus}>
                                     <span className={styles.statusDot} />
-                                    <span>{activeModeItem.loadingLabel}</span>
+                                    <span>{thinkingNow ? '正在思考…' : activeModeItem.loadingLabel}</span>
                                 </div>
                                 <div className={styles.skeletonBar} style={{ width: '92%' }} />
                                 <div className={styles.skeletonBar} style={{ width: '76%', animationDelay: '120ms' }} />
@@ -2122,7 +1881,7 @@ export function InlineLookup({
                     </div>
 
                     {/* Meta line: source · language pair · thinking time */}
-                    {(showSourceInMeta || langPairText || (hasThinking && !thinkingLive)) && (
+                    {(showSourceInMeta || langPairText || hasThinking) && (
                         <div data-reveal='' className={styles.metaBar}>
                             <div className={styles.metaRow}>
                                 {showSourceInMeta ? (
@@ -2168,7 +1927,7 @@ export function InlineLookup({
                                     ) : (
                                         <span className={styles.langBadge}>{langPairText}</span>
                                     ))}
-                                {hasThinking && !thinkingLive && thinkingStartedAt !== undefined && (
+                                {hasThinking && thinkingStartedAt !== undefined && (
                                     <ThinkingChip
                                         startedAt={thinkingStartedAt}
                                         endedAt={thinkingEndedAt}
@@ -2225,50 +1984,79 @@ export function InlineLookup({
                         </div>
                     )}
 
-                    {/* Refined Footer Utility Bar + Expand Full App Pill */}
-                    <div data-reveal='' className={styles.footer}>
-                        <div className={styles.footerLeft}>
+                    {/* Footer: modes · drag space · actions */}
+                    <div
+                        data-reveal=''
+                        className={styles.footer}
+                        onMouseDown={handleDragMouseDown}
+                        onDoubleClick={handleDragDoubleClick}
+                    >
+                        <div className={styles.modeTrack}>
+                            <div
+                                className={styles.modeIndicator}
+                                style={{
+                                    transform: `translateX(${indicatorStyle.left}px)`,
+                                    width: `${indicatorStyle.width}px`,
+                                    opacity: indicatorStyle.ready ? 1 : 0,
+                                }}
+                            />
+                            {MINIMAL_MODES.map((item) => {
+                                const isActive = item.mode === activeMode
+                                return (
+                                    <button
+                                        key={item.mode}
+                                        ref={(el) => {
+                                            tabRefs.current[item.mode] = el
+                                        }}
+                                        type='button'
+                                        className={`${styles.modeTab} ${isActive ? styles.modeTabActive : ''}`}
+                                        onClick={() => onSwitchMode?.(item.mode)}
+                                    >
+                                        {item.label}
+                                    </button>
+                                )
+                            })}
+                        </div>
+
+                        <div className={styles.footerSpacer} title='拖动移动窗口，双击展开完整界面' />
+
+                        <div className={styles.footerRight}>
                             <button
                                 type='button'
                                 className={`${styles.utilBtn} ${copied ? styles.copiedState : ''}`}
                                 onClick={() => void handleCopy()}
                                 disabled={!translatedText}
                                 style={{ opacity: translatedText ? 1 : 0.35 }}
-                                title='复制译文 (Ctrl+C，Ctrl+Shift+C 复制并关闭)'
+                                title={copied ? '已复制' : '复制译文 (Ctrl+C，Ctrl+Shift+C 复制并关闭)'}
+                                aria-label='Copy'
                             >
                                 {copied ? (
-                                    <>
-                                        <svg
-                                            width='13'
-                                            height='13'
-                                            viewBox='0 0 24 24'
-                                            fill='none'
-                                            stroke='currentColor'
-                                            strokeWidth='2.3'
-                                            strokeLinecap='round'
-                                            strokeLinejoin='round'
-                                        >
-                                            <polyline points='20 6 9 17 4 12' />
-                                        </svg>
-                                        <span>已复制</span>
-                                    </>
+                                    <svg
+                                        width='13'
+                                        height='13'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='2.3'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <polyline points='20 6 9 17 4 12' />
+                                    </svg>
                                 ) : (
-                                    <>
-                                        <svg
-                                            width='13'
-                                            height='13'
-                                            viewBox='0 0 24 24'
-                                            fill='none'
-                                            stroke='currentColor'
-                                            strokeWidth='1.9'
-                                            strokeLinecap='round'
-                                            strokeLinejoin='round'
-                                        >
-                                            <rect x='9' y='9' width='13' height='13' rx='2' ry='2' />
-                                            <path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
-                                        </svg>
-                                        <span>复制</span>
-                                    </>
+                                    <svg
+                                        width='13'
+                                        height='13'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='1.9'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <rect x='9' y='9' width='13' height='13' rx='2' ry='2' />
+                                        <path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+                                    </svg>
                                 )}
                             </button>
 
@@ -2278,6 +2066,7 @@ export function InlineLookup({
                                     className={styles.utilBtn}
                                     onClick={() => onReplace?.(translatedText)}
                                     title='用结果替换原文 (Ctrl+Shift+Enter)'
+                                    aria-label='Replace'
                                 >
                                     <svg
                                         width='13'
@@ -2294,16 +2083,20 @@ export function InlineLookup({
                                         <polyline points='7 23 3 19 7 15' />
                                         <path d='M21 13v2a4 4 0 0 1-4 4H3' />
                                     </svg>
-                                    <span>替换</span>
                                 </button>
                             )}
 
                             {isLoading && onStop ? (
-                                <button type='button' className={styles.utilBtn} onClick={onStop} title='停止生成'>
+                                <button
+                                    type='button'
+                                    className={styles.utilBtn}
+                                    onClick={onStop}
+                                    title='停止生成'
+                                    aria-label='Stop'
+                                >
                                     <svg width='13' height='13' viewBox='0 0 24 24' fill='currentColor'>
                                         <rect x='6' y='6' width='12' height='12' rx='2.5' />
                                     </svg>
-                                    <span>停止</span>
                                 </button>
                             ) : (
                                 onRetry && (
@@ -2311,7 +2104,8 @@ export function InlineLookup({
                                         type='button'
                                         className={styles.utilBtn}
                                         onClick={handleRetryClick}
-                                        title='重新生成'
+                                        title={provider ? `用 ${provider} 重新生成` : '重新生成'}
+                                        aria-label='Retry'
                                     >
                                         <svg
                                             className={retryingSpin ? styles.spinning : undefined}
@@ -2332,7 +2126,7 @@ export function InlineLookup({
                             )}
 
                             {translatedText && (targetLang || sourceLang) && (
-                                <div className={styles.utilBtn} title='朗读译文'>
+                                <div className={styles.utilBtn} title='朗读译文' data-no-drag=''>
                                     <SpeakerIcon
                                         key={speakerKey}
                                         size={13}
@@ -2350,32 +2144,30 @@ export function InlineLookup({
                                 </div>
                             )}
 
-                            {provider && <span className={styles.providerTag}>{provider}</span>}
-                        </div>
-
-                        {onExpand && (
-                            <button
-                                type='button'
-                                className={styles.expandPill}
-                                onClick={onExpand}
-                                title='展开完整的 NextAI Translator 主界面'
-                            >
-                                <span>完整界面</span>
-                                <svg
-                                    width='12'
-                                    height='12'
-                                    viewBox='0 0 24 24'
-                                    fill='none'
-                                    stroke='currentColor'
-                                    strokeWidth='2.1'
-                                    strokeLinecap='round'
-                                    strokeLinejoin='round'
+                            {onExpand && (
+                                <button
+                                    type='button'
+                                    className={styles.utilBtn}
+                                    onClick={onExpand}
+                                    title='展开完整界面 (Ctrl+Enter)'
+                                    aria-label='Expand full translator'
                                 >
-                                    <line x1='7' y1='17' x2='17' y2='7' />
-                                    <polyline points='8 7 17 7 17 16' />
-                                </svg>
-                            </button>
-                        )}
+                                    <svg
+                                        width='12'
+                                        height='12'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='2.1'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <line x1='7' y1='17' x2='17' y2='7' />
+                                        <polyline points='8 7 17 7 17 16' />
+                                    </svg>
+                                </button>
+                            )}
+                        </div>
                     </div>
                 </div>
             </div>

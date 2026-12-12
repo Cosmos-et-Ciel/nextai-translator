@@ -53,6 +53,25 @@ pub struct Config {
     pub inline_lookup_width: Option<f64>,
     /// Process names, one per line, whose selections never show the orb.
     pub selection_blocked_apps: Option<String>,
+    /// Optional ways for the orb to hide by itself, all off by default: a
+    /// left click elsewhere or another window coming to the front always
+    /// hides it. Idle: the cursor has not come near it for this many seconds.
+    pub orb_hide_on_idle: Option<bool>,
+    pub orb_idle_seconds: Option<f64>,
+    /// Leave: the cursor is this many logical pixels from the orb and its
+    /// selection.
+    pub orb_hide_on_leave: Option<bool>,
+    pub orb_leave_distance: Option<f64>,
+    pub orb_hide_on_scroll: Option<bool>,
+    pub orb_hide_on_keyboard: Option<bool>,
+    /// A right or middle click.
+    pub orb_hide_on_other_buttons: Option<bool>,
+    /// Where the orb appears: "selection" (beside the selected text, the
+    /// default) or "cursor" (beside where the mouse was let go).
+    pub orb_position: Option<String>,
+    /// Keep the orb off an app's own selection toolbar and other windows
+    /// over the text (on by default).
+    pub orb_avoid_toolbars: Option<bool>,
 }
 
 static CONFIG_CACHE: Mutex<Option<Config>> = Mutex::new(None);

@@ -8,7 +8,7 @@
 
 本项目是在上游 `nextai-translator/nextai-translator` 基础上定制的 **Windows 极简划词翻译助手**：
 - **默认交互**：鼠标划词弹出悬浮微光取词圆球（或按全局划词快捷键） → 在光标附近弹出高颜值透明毛玻璃极简译文卡片 → 点击窗外或 `Esc` 自动淡出收起。
-- **双模式无缝切换**：极简浮窗保留显著的 **「完整界面 ↗」** 按钮（以及顶栏右上角展开图标 / 双击顶栏 / `Ctrl+Enter`），可一键展开完整的 NextAI Translator 主界面并无缝接管当前原文与译文；完整版顶栏也保留了切回极简浮窗的按钮。
+- **双模式无缝切换**：极简浮窗底栏右端的 **展开图标 ↗**（以及双击底栏空白处 / `Ctrl+Enter`），可一键展开完整的 NextAI Translator 主界面并无缝接管当前原文与译文；完整版顶栏也保留了切回极简浮窗的按钮。
 
 ### 关键路径（严禁混淆）
 
@@ -44,10 +44,14 @@
             compat：read_selected_text()（快照剪贴板 → Ctrl+C → 读文本 → 原样还原）
                               │
                               ▼
-          show_orb()：按拖选方向放在选区末端旁——正向拖选/双击：松开点右下 (+8, +10 逻辑像素)；
-                      反向拖选：左上；贴近工作区边缘时翻转/钳制。记录选区纵向范围 sel_top/sel_bottom 与可编辑性。
-                      淡出条件（→ thumb-hide）：点别处 / 右键·中键 / 滚轮 / 按下新的键 / 切前台 /
-                      光标离"光球 + 选区"超过 160px / 光标 8s 没靠近光球（64px 内移动会重新计时，悬停时不计）
+          show_orb()：orbPosition = selection（默认）：用 UI Automation 的选区行矩形（须离松开点 32px 内才可信）
+                      放在选中文字末尾右侧，放不下依次试 末尾下方 / 开头上方 / 开头左侧；读不到选区时退回鼠标：
+                      正向拖选/双击 松开点右下 (+8, +10 逻辑像素)，反向拖选 左上。orbPosition = cursor 时始终跟随鼠标。
+                      orbAvoidToolbars（默认开）：候选位置被别的窗口或程序自带的划词工具栏（UIA 按钮/工具栏/菜单）
+                      占住就换下一个；出现后约 250 / 650 / 1250ms 再查三次，工具栏晚到也会把光球挪开（悬停时不挪）。
+                      淡出条件（→ thumb-hide）：固定只有 左键点别处 / 切前台窗口；
+                      其余规则在设置里单独开启，默认全关：光标久未靠近（orbHideOnIdle + orbIdleSeconds）/
+                      光标离"光球 + 选区"太远（orbHideOnLeave + orbLeaveDistance）/ 滚轮 / 按键 / 右键·中键
                               │  光标移上圆盘 → 窗口才变为可点击（其余透明边距点击穿透到下方程序）
                               │  点击光球（钩子按圆形命中区判定；光球窗口 WS_EX_NOACTIVATE，不抢焦点）
                               ▼
@@ -66,12 +70,14 @@
 1. **[src/common/components/InlineLookup.tsx](src/common/components/InlineLookup.tsx)**（极简浮窗核心 UI）
    - 透明外框（`.frame`, `padding: 12px`）+ 圆角 16px 磨砂玻璃卡片（`.card`），深/浅色双主题自适应。
    - 顶部 2px 流式极光进度条（`.auroraBar`），仅 `isLoading` 时流淌渐变，结束平滑淡出。
-   - 顶栏滑动胶囊模式切换器（`MINIMAL_MODES`：**翻译 / 润色 / 总结 / 解释**），通过 `useLayoutEffect` 测量按钮几何位置驱动弹性滑块动画。
-   - 顶栏右侧微交互控制组：**置顶固定（旋转图钉）**、**展开完整界面**、**关闭**；中间空白区带 `data-tauri-drag-region` 支持拖动与双击展开。
-   - **译文置顶**（浮窗瘦身）：卡片自上而下为 顶栏 → 结果区 → 信息行（`.metaBar`）→ 页脚，译文紧贴顶栏。
-     - 信息行 `.metaRow` 一行放下三样东西：左侧单行截断的原文（`.metaSource`，点击在下方展开 `.metaPanel` 显示全文与原文朗读）、语种徽章 `EN → 简中 ▾`、思考芯片「✦ 已思考 Xs」（`ThinkingChip`，有推理文本时点击在下方展开 `.thinkPanel`）。词典模式（`isWordMode`）不重复显示原文，左侧留空。
-     - 原文条与"已思考"行不再各占一行；语言菜单改为向上弹出（`menuUp`，5 列两行），不会被页脚挡住。
-     - 结果区上下各有一段落在内边距里的 `mask-image` 渐隐：内容放得下时没有任何效果，滚动时文字在顶栏下、信息行上淡出，而不是被拦腰截断。
+   - **没有标题栏，译文就是第一行**：卡片自上而下为 结果区 → 信息行（`.metaBar`）→ 底栏。
+     - 右上角浮着 **置顶固定（旋转图钉）** 与 **关闭**（`.cornerActions`，绝对定位、卡片色底，滚动的文字从它下面经过时不会透出）。结果区开头有一个右浮动占位 `.cornerSpacer`（42×18），第一行文字绕开这两个按钮，其后的行占满整宽；引用块、代码块、表格用 `display: flow-root`，不会和占位重叠。
+     - 底栏左侧是滑动胶囊模式切换器（`MINIMAL_MODES`：**翻译 / 润色 / 总结 / 解释**，`useLayoutEffect` 测量按钮几何位置驱动弹性滑块）；右侧是纯图标操作：复制（成功变绿勾）/ 替换 / 停止或重试（服务商名放进重试的 tooltip）/ 朗读 / 展开完整界面 ↗。
+     - 底栏空白处是拖动区（按钮与带 `data-no-drag` 的朗读按钮除外）：`handleDragMouseDown` 移动超过 3px 才 `startDragging()`，`handleDragDoubleClick` 双击展开完整界面。
+     - 信息行 `.metaRow` 一行放下三样东西：左侧单行截断的原文（`.metaSource`，点击在下方展开 `.metaPanel` 显示全文与原文朗读）、语种徽章 `EN → 简中 ▾`、思考芯片（`ThinkingChip`：思考中「✦ 思考中 Xs」实时计时，结束后「✦ 已思考 Xs」）。词典模式（`isWordMode`）不重复显示原文，左侧留空。
+     - 推理内容**默认不展开**：只有点击思考芯片才在信息行下方展开 `.thinkPanel`（`reasoningOpen` 默认 false），窗口不会随思考过程忽长忽短。
+     - 语言菜单向上弹出（`menuUp`，5 列两行），不会被底栏挡住。
+     - 结果区上下各有一段落在内边距里的 `mask-image` 渐隐：内容放得下时没有任何效果，滚动时文字在卡片顶边下、信息行上淡出，而不是被拦腰截断。
    - 译文内容区（`.resultArea`）：首字前展示三行斜向扫光骨架屏 + 呼吸状态点；流式时带靛蓝渐变呼吸光标；报错时展示带「重试 / 打开设置」按钮的柔和错误卡片。
    - **结果渲染**：只有 Action 的 `outputRenderingFormat === 'markdown'` 才走 `<Markdown>`（并补了标题、`code`/`pre` 横向滚动、表格、图片的样式）；其余一律按纯文本逐行渲染（单个换行保留、空行分段，光标跟在最后一个字后面）。词典模式（`isWordMode`）由 [inlineResultFormat.ts](src/common/components/inlineResultFormat.ts) 解析为词头 / 音标行（`[英语]·/…/`）/ 词性胶囊（`[n.]`）/ 小节标签（例句、词源、Examples…）。
    - **窗口贴合**：`ResizeObserver` → 单飞（running/queued）的 `fitOnce()`，高度随内容、宽度保留用户拖拽值（340–580），一次 `commands.setInlineLookupBounds` 原子改位置+尺寸。按 `placement` 锚定：`below` 顶边固定、内容长到放不下且上方放得下时翻到 `above`；`above` 底边固定（向上生长）。检测到窗口不在锚定位置（用户拖走了）就只做屏内钳制。`exiting` 或从未显示（`enterTick === 0`）时不贴合，避免和 Rust 的落位抢写。
@@ -83,10 +89,10 @@
      - 流式贴合：[inlineFit.ts](src/common/components/inlineFit.ts) 的 `fitPopupHeight()`——加载中窗口只增不减、按 24px 步进长高，完成时再一次性收紧到内容高度；结果区自动跟随到底部，用户向上滚动后停止跟随（`isScrolledToBottom`）。
      - 宽度记忆：用户拖宽后 800ms 防抖写入 `inlineLookupWidth` 并发 `configUpdatedEvent`；Rust 创建浮窗时读取（钳制 340–580）。
      - 语种徽章可点：`EN → 简中 ▾` 打开快捷目标语言菜单（`QUICK_TARGET_LANGS`：简中/繁中/EN/日/韩/法/德/西/俄），选择后发 `inline-lookup-set-target-lang`。润色模式不显示。
-     - 思考抽屉 `ThinkingBlock`：模型推理、正文还没开始时显示在结果区顶部（「思考中 · Xs」+ 流式抽屉）；正文一出现（或报错、长文本提示）就让位，折叠成信息行里的 `ThinkingChip`（`thinkingLive` 判定）。
+     - 思考：结果区顶部的流式思考抽屉（原 `ThinkingBlock`）已删除。模型思考、正文还没开始时结果区显示骨架屏，状态文字为「正在思考…」（`thinkingNow`），计时在信息行的 `ThinkingChip` 上；推理文本只在点击芯片后出现。
      - 错误卡片：[inlineErrors.ts](src/common/components/inlineErrors.ts) 的 `classifyInlineError(message, {status, online})` 归类为 auth / quota / rate / server / timeout / network / filter / unknown，给出中文标题、提示与主按钮（设置或重试）；原始报错收在「详情」里。额度不足优先判定（OpenAI 余额为 0 也返回 429）；限流会对同一原文+模式自动倒计时重试一次（可取消）。
-     - 页脚：复制 / **替换**（来源控件可编辑且结果完成时出现）/ 加载中「停止」/ 重试 / 朗读 / 服务商 / 完整界面。
-     - 标题栏拖动：移动超过 3px 才调用 `startDragging()`，双击标题栏展开完整界面不会被拖动吞掉。
+     - 底栏操作：复制 / **替换**（来源控件可编辑且结果完成时出现）/ 加载中「停止」/ 重试 / 朗读 / 展开完整界面（均为图标，tooltip 写明快捷键）。
+     - 拖动：原标题栏的拖动移到底栏空白处，规则不变（移动超过 3px 才 `startDragging()`，双击展开完整界面不会被拖动吞掉）。
      - 置顶状态下划新词：浮窗原地刷新（`refreshTick` → 一次极光扫光 + 结果淡入），不重放入场动画。
      - 快捷键：`Ctrl+Shift+C` 复制并关闭、`Ctrl+Shift+Enter` 替换原文；语言菜单打开时 `Esc` 只关菜单。设置 `inlineAutoCloseAfterCopy` 打开后，复制即关闭浮窗。
 
@@ -139,6 +145,14 @@
 7b. **设置项（Phase B）**：[types.ts](src/common/types.ts) / [settings-schema.ts](src/common/settings-schema.ts) / [utils.ts](src/common/utils.ts) / [Settings.tsx](src/common/components/Settings.tsx) / 三个 `translation.json`
    - `selectionReadMode: 'smart' | 'compat'`（默认 smart，设置页「取词方式：智能 / 兼容」）、`inlineAutoCloseAfterCopy`（默认 false，「复制后自动收起弹窗」）、`inlineLookupWidth`（浮窗记忆宽度，无界面）。三者都只存本机，不在 WebDAV 同步白名单里。
    - **Phase C**：`selectionBlockedApps?: string`（设置页「在这些程序中不显示划词图标」，多行文本框）。每行一个进程名，也接受逗号/分号分隔；比较时忽略大小写、路径与 `.exe` 后缀。只影响光球，快捷键取词照常。同样只存本机。
+   - **光球规则**（紧跟黑名单之后，均仅桌面端显示、只存本机）：
+     - `orbPosition: 'selection' | 'cursor'`：默认 selection，「划词图标位置：选中文字旁 / 鼠标松开处」（`OrbPositionSelector`）。
+     - `orbAvoidToolbars`：默认 true，「避开其他划词工具栏」。
+     - `orbHideOnIdle` + `orbIdleSeconds`：默认 false / 8 秒（1–600）。
+     - `orbHideOnLeave` + `orbLeaveDistance`：默认 false / 160 逻辑像素（40–2000）。
+     - `orbHideOnScroll`、`orbHideOnKeyboard`、`orbHideOnOtherButtons`：均默认 false。
+     - 秒数与距离只在对应开关打开时出现（`OrbNumberInput`，失焦时钳制）。
+     - Rust 侧 `config.rs` 有同名 camelCase 字段；`mouse_hook::OrbRules::from_config` 在每次出光球时读一次存进 `Orb.rules`，改设置后下一次划词生效。
 
 7c. **长文本确认与字体（Phase C）**
    - [inlineLongText.ts](src/common/components/inlineLongText.ts)：`INLINE_LONG_TEXT_CHARS = 8000`、`countChars`（按码点计数）、`isLongText`（去首尾空白后比较）、`formatCharCount`。有单元测试。
@@ -156,12 +170,17 @@
    - **Phase C**：worker 记录 `sequence_text_cursor`——同一连击序列里任一次按下是文本光标，后续几击都算文本光标（Win11 记事本在第三击时把光标换成箭头，之前三击选整行不出光球）。`blocked_app_at(x, y)` 在出光球前查黑名单：`platform::process_name_at` = `WindowFromPoint` → `GetAncestor(GA_ROOT)` → PID → `QueryFullProcessImageNameW` 取文件名；匹配逻辑在纯函数 `is_blocked_app`（有单元测试）。
    - 光球：`show_orb` 记录命中区（`orb_origin` 算出的 36×DPI 方框，命中按其内切圆判定，比画出来的 32px 圆盘略大）与前台窗口，窗口按 `THUMB_WINDOW_LOGICAL_SIZE`（72）向四周扩出边距、圆心不变；`fade_out_orb` 发 `thumb-hide` 并在 150ms 后 `close_thumb`（`ORB_EPOCH` 防止误关新光球）；`dismiss_orb_now` 立即关闭（快捷键取词时）。
    - **光球重设计**：`ORB_HOVERED` + `set_orb_hovered(bool)`——worker 收到移动事件时判断光标是否在圆形命中区内，变化时调 `windows::set_thumb_hit_testable` 并发 `thumb-hover`。光球平时整窗点击穿透，只有光标在圆盘上时才接收点击，所以点光球旁边的文字不会被透明边距吞掉。显示时按当前光标位置初始化一次。
-   - **光球寿命**（修复"有时很久、有时一下就没"）：
-     - 旧的"打字"判定用 `GetLastInputInfo` 比钩子最后一次鼠标事件新——但触控板搭着手指、笔、钩子收不到的鼠标报告、后台程序注入的按键都会刷新它，光球随机秒消失；按住 Shift 扩选时键盘自动重复也会立刻触发。现改为 `platform::start_key_watch()`（出光球时记下已按住的键并清空"按下过"位）+ `key_pressed_since_watch()`（`GetAsyncKeyState` 扫 0x08–0xFE，跳过鼠标键与保活工具常用的 F13–F24；出光球时已按住的键要先松开才算）。
-     - 远离：`Orb::distance_from_zone` = 到选区矩形（`sel_left..sel_right × sel_top..sel_bottom`，双击/三击为点击点 ±14）与到光球圆心两者取小，超过 `ORB_LEAVE_DISTANCE`（160 逻辑像素）才淡出——回头重读刚选的句子不再赶走光球。
-     - 空闲：`Orb.active_at` 在光标于圆心 `ORB_NEAR_DISTANCE`（64）内移动时刷新，`ORB_IDLE_TIMEOUT` 8s 从它算起；悬停在光球上不计时。
+   - **光球寿命**（修复"有时很久、有时一下就没"；之后改为可配置——固定只有左键点别处与切前台会让光球消失，下面的按键 / 远离 / 空闲以及滚轮、右键·中键都由 `OrbRules` 控制、默认关闭）：
+     - 旧的"打字"判定用 `GetLastInputInfo` 比钩子最后一次鼠标事件新——但触控板搭着手指、笔、钩子收不到的鼠标报告、后台程序注入的按键都会刷新它，光球随机秒消失；按住 Shift 扩选时键盘自动重复也会立刻触发。现改为 `platform::start_key_watch()`（出光球时记下已按住的键并清空"按下过"位）+ `key_pressed_since_watch()`（`GetAsyncKeyState` 扫 0x08–0xFE，跳过鼠标键与保活工具常用的 F13–F24；出光球时已按住的键要先松开才算）。只在 `rules.keyboard` 打开时启动。
+     - 远离：`Orb::distance_from_zone` = 到选区矩形（`sel_left..sel_right × sel_top..sel_bottom`，双击/三击为点击点 ±14）与到光球圆心两者取小，超过 `rules.leave_distance`（设置值，默认 160 逻辑像素 `ORB_LEAVE_DISTANCE_DEFAULT`）才淡出——回头重读刚选的句子不会赶走光球。
+     - 空闲：`Orb.active_at` 在光标于圆心 `ORB_NEAR_DISTANCE`（64）内移动时刷新，`rules.idle`（设置值，默认 8s `ORB_IDLE_TIMEOUT_DEFAULT`）从它算起；悬停在光球上不计时。
      - 前台：`GetForegroundWindow` 在激活切换的瞬间会返回 0，不算"切走"；出光球时前台为 0 则采用之后第一个非 0 窗口。
      - worker 的 `orb_housekeeping` 由 `next_housekeeping` 节流为每 40ms 一次（`ORB_HOUSEKEEPING_INTERVAL`，也是 `recv_timeout`），不随每个鼠标移动事件扫一遍键盘。
+   - **光球位置与避让**：
+     - 读取线程在手势判定前（`orbPosition` 为 selection 时）调用 `selection::selection_lines()`：smart 模式下 UIA `TextPattern.GetSelection` + `GetBoundingRectangles`，物理像素，每行一个矩形。`trusted_lines` 要求各行外扩 32×DPI（`SELECTION_RECT_SLACK`）后的并集包含松开点，否则当作过期选区不用。
+     - `selection_candidates(lines, scale, work)`：末行行尾右侧（垂直居中，间距 `ORB_BESIDE_GAP` 2px）→ 末行下方右对齐 → 首行上方左对齐 → 首行左侧；放不进工作区的跳过，全都不行就钳制第一个。`cursor_candidates`：`orb_origin` → 松开点右下 → 左上。选区包围盒 `sel_*` 改用这些行矩形，光球从行尾"冒出"。
+     - `spot_taken(spot, size, scale, app)` 查圆心与四角（内缩 4px）五个点：`platform::foreign_window_at`（`WindowFromPoint` → `GA_ROOT` 既不是来源窗口也不是本程序窗口，例如别的划词软件的浮条），或 `selection::app_controls_at` → `uia::controls_at`（`ElementFromPoint` 及其最多两层父元素是 Button / SplitButton / CheckBox / ToolBar / Menu / MenuBar / MenuItem / ToolTip，例如 Antigravity 选中文字后的 Quote / Side Question 浮条）。
+     - `recheck_orb_spot(epoch, candidates)`：`ORB_AVOID_RECHECKS` 依次睡 250 / 400 / 600ms 再查；当前位置被占且光标不在光球上时，按 epoch 改 `ORB.left/top`，`show_thumb` 带上从旧位置指向新位置的方向重放入场；挪动期间光球已淡出则再关一次窗口。
    - 点击光球 → `activate_orb` 先 `bloom_orb()`（取走 `ORB`、立刻恢复点击穿透、发 `thumb-open`，`ORB_BLOOM` = 260ms 后按 epoch 关窗），再以选区纵向范围计算 `LookupAnchor { x, top: min(sel_top, 点击点), bottom: max(sel_bottom, 点击点), origin: Some(光球圆心) }`，浮窗不会盖住刚选的那几行，并从光球处展开。
    - **Phase B**：`ORB_TEXT: Mutex<Option<String>>`（`None` = 惰性光球）；光球位置由纯函数 `orb_origin(press, release, multi_click, scale, work_area)` 计算（有单元测试），工作区来自 `platform::work_area_at`（`GetMonitorInfoW`）；惰性光球点击后在新线程里 `platform::restore_foreground(orb.foreground)` → 等 60ms → 复制取词 → 打开浮窗。
 
@@ -262,7 +281,7 @@
   - 窗口入场：`240ms cubic-bezier(0.16, 1, 0.3, 1)`（丝滑减速阻尼）
   - 窗口退场：`130ms cubic-bezier(0.4, 0, 1, 1)`（利落收起）
   - 弹簧交互（滑块、图钉、光球、复制变形）：`240ms~280ms cubic-bezier(0.34, 1.56, 0.64, 1)`（轻微过冲回弹）
-  - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（顶栏、结果区、信息行、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。退场 `cardExit` 也以展开点为原点收拢。
+  - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（右上角按钮、结果区、信息行、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。退场 `cardExit` 也以展开点为原点收拢。
   - 光球：圆盘 32px，A 浅灰 + 文 靛蓝；悬停填充 `linear-gradient(145deg, #7479F7, #5B4FE9 52%, #7C4DEB)`、图标转白。阴影只用柔和的三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
 
 ---
@@ -325,7 +344,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 4. **⚠️ 透明无边框窗口尺寸同步**
    - 修改 `ThumbWindow` 圆球大小时，须同时核对：`ThumbWindow.tsx` 的 `DISC`（圆盘直径）、`windows.rs` 的 `THUMB_WINDOW_LOGICAL_SIZE`（窗口须容下"圆盘 × 悬停放大 + 最远阴影"，否则又会出现方形裁切边）、`mouse_hook.rs` 的 `ORB_LOGICAL_SIZE`（命中区，略大于圆盘）/ `ORB_SIDE_OFFSET` / `ORB_LINE_OFFSET`、`InlineLookup.tsx` 的 `REVEAL_START_RADIUS`（展开起始半径 = 圆盘半径），并更新 `orb_origin` 的单元测试。
    - 光球的点击穿透靠 `WS_EX_LAYERED | WS_EX_TRANSPARENT`（实测 WebView2 在不设 `SetLayeredWindowAttributes` 的分层窗口里照常渲染）。**tao 在 `hide()` / `set_always_on_top()` 等调用里会按自己的标志位重写整个扩展样式**，把 `WS_EX_NOACTIVATE` 等全部抹掉——所以每次 `show_thumb` 都要重新 `apply_thumb_ex_style`，不能只在创建时设一次。
-   - 修改 `InlineLookup` 卡片外框 `padding`、骨架屏高度或最小宽度时，须同时检查 `windows.rs` 中的 `min_inner_size` / `max_inner_size`、`INLINE_SKELETON_HEIGHT` / `INLINE_MIN_WIDTH` / `INLINE_MAX_WIDTH`，以及 `InlineLookup.tsx` 的 `MIN_WIDTH` / `MAX_WIDTH` / `MIN_HEIGHT` / `MAX_HEIGHT`，确保顶栏 4 个模式按钮 + 3 个操作图标不会换行拥挤、首帧定位与内容高度一致。
+   - 修改 `InlineLookup` 卡片外框 `padding`、骨架屏高度或最小宽度时，须同时检查 `windows.rs` 中的 `min_inner_size` / `max_inner_size`、`INLINE_SKELETON_HEIGHT` / `INLINE_MIN_WIDTH` / `INLINE_MAX_WIDTH`，以及 `InlineLookup.tsx` 的 `MIN_WIDTH` / `MAX_WIDTH` / `MIN_HEIGHT` / `MAX_HEIGHT`，确保底栏 4 个模式按钮 + 5 个操作图标在最小宽度（窗口 340 → 卡片约 316）下放得下、首帧定位与内容高度一致。
 5. **⚠️ 低级鼠标钩子回调必须极快**
    - `WH_MOUSE_LL` 回调里任何阻塞（Tauri 窗口查询会往返主线程、剪贴板、`SendInput`）都会拖慢全系统鼠标；超过 `LowLevelHooksTimeout` 后 Windows 会**静默摘掉钩子**，表现为"用着用着光球不出了"。新增逻辑一律放到 `mouse_hook.rs` 的 worker 线程。
    - `mouce` 的 `Drop` 不会卸载钩子，`bind_mouse_hook` 里用 `std::mem::forget` 让其与进程同寿，切勿重复调用。
@@ -340,6 +359,9 @@ icacls $destExe /setintegritylevel "H" | Out-Null
    - 隐藏后的 WebView2 可能被挂起：需要在关闭浮窗后执行的命令（如替换），要在调用关闭**之前**发出，由 Rust 自己负责关窗。
 10. **⚠️ 不要用 `GetLastInputInfo` 判断"用户在打字"**
    - 它记录的是任何输入（触控板接触、笔、注入事件、低级钩子看不到的鼠标报告），与键盘无关；光球曾因此随机秒消失。判断按键请用 `GetAsyncKeyState`，并忽略"开始观察时已按住"的键（Shift 扩选的自动重复）。
+11. **⚠️ UI Automation 的坐标与 Chromium 应用**
+   - 本进程是 Per-Monitor v2，UIA 的 `ElementFromPoint` / `GetBoundingRectangles` 都是**物理像素**；150% 缩放屏上用逻辑坐标去查会查到别处（用 PowerShell 的 `System.Windows.Automation` 排查时同样要换算）。
+   - Chromium / Electron 程序（Antigravity、VS Code、浏览器）在第一次被 UIA 查询时才开始构建无障碍树，最初几次 `ElementFromPoint` 可能只返回整块 Group；所以避让在出光球后还会再查三次，最后一次在约 1.25s。网页里的按钮只有写成 `<button>` 或 `role=button` 才会被识别为 Button。
 9. **⚠️ 调试 release 构建**
    - release 版没有控制台也没有 devtools，`println!` 无处可看。临时排查可以让 `fetch.rs::log_perf_line` 追加写入 `%TEMP%` 下的日志文件、前端用 `commands.logPerfLine()` 打点；**排查完必须删掉**再提交。
 7. **⚠️ 勿提交任何用户密钥**
@@ -374,7 +396,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
    - 用 `createTheme` / `createDarkTheme` 的 overrides 把 BaseUI 的 `colors`（primary、background、border）、`typography` 字体族、`borders.radius*`、`animation` 时长曲线映射到令牌。按钮、输入框、Select、Checkbox 立刻跟上浮窗配色与圆角。
    - 风险：BaseUI 部分组件写死圆角；用 `overrides.Root` 局部补，不 fork 组件。
 3. **完整翻译窗口外观**
-   - 窗口底色用浮窗卡片的渐变与描边；顶部语言栏与模式选择改成浮窗同款"模式轨道 + 胶囊"（复用 `InlineLookup` 的 `modeTrack` / `modeIndicator` / `modeTab` 样式，抽到共享 `ModeRail` 组件）；结果区沿用浮窗的思考抽屉与错误卡（`ThinkingBlock`、`renderError` 抽成共享组件）。
+   - 窗口底色用浮窗卡片的渐变与描边；顶部语言栏与模式选择改成浮窗同款"模式轨道 + 胶囊"（复用 `InlineLookup` 的 `modeTrack` / `modeIndicator` / `modeTab` 样式，抽到共享 `ModeRail` 组件）；结果区沿用浮窗的思考芯片与错误卡（`ThinkingChip`、`renderError` 抽成共享组件）。
    - 底部工具栏图标统一为浮窗的 14px 线性图标与 7.5px 胶囊按钮。
    - 不动：编辑区逻辑、快捷键、历史/生词本数据流。
 4. **设置页**

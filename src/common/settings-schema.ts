@@ -137,6 +137,15 @@ const fields = {
     inlineAutoCloseAfterCopy: 'boolean',
     inlineLookupWidth: 'number',
     selectionBlockedApps: 'string',
+    orbPosition: oneOf(['selection', 'cursor']),
+    orbAvoidToolbars: 'boolean',
+    orbHideOnIdle: 'boolean',
+    orbIdleSeconds: 'number',
+    orbHideOnLeave: 'boolean',
+    orbLeaveDistance: 'number',
+    orbHideOnScroll: 'boolean',
+    orbHideOnKeyboard: 'boolean',
+    orbHideOnOtherButtons: 'boolean',
 } satisfies Record<keyof ISettings, Field>
 
 export const settingKeys = Object.keys(fields) as (keyof ISettings)[]

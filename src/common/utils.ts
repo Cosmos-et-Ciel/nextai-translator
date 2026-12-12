@@ -112,6 +112,18 @@ export async function getSettings(): Promise<ISettings> {
     if (settings.inlineAutoCloseAfterCopy === undefined || settings.inlineAutoCloseAfterCopy === null) {
         settings.inlineAutoCloseAfterCopy = false
     }
+    if (settings.orbPosition !== 'cursor') {
+        settings.orbPosition = 'selection'
+    }
+    if (settings.orbAvoidToolbars === undefined || settings.orbAvoidToolbars === null) {
+        settings.orbAvoidToolbars = true
+    }
+    if (typeof settings.orbIdleSeconds !== 'number') {
+        settings.orbIdleSeconds = 8
+    }
+    if (typeof settings.orbLeaveDistance !== 'number') {
+        settings.orbLeaveDistance = 160
+    }
     if (settings.useCompactLookup === undefined || settings.useCompactLookup === null) {
         settings.useCompactLookup = isTauri()
     }

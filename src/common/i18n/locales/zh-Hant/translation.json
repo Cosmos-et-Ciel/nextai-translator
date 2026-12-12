@@ -284,5 +284,21 @@
     "Compatible": "相容",
     "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "智慧：透過系統輔助功能讀取選取文字，不動剪貼簿；讀不到時，點擊懸浮圖示才複製讀取。相容：一律透過複製讀取選取文字。",
     "No selection icon in these apps": "在這些程式中不顯示劃詞圖示",
-    "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.": "每行一個行程名稱，例如 game.exe、mstsc.exe。快捷鍵取詞不受影響。"
+    "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.": "每行一個行程名稱，例如 game.exe、mstsc.exe。快捷鍵取詞不受影響。",
+    "Selection icon position": "劃詞圖示位置",
+    "Beside the selection": "選取文字旁",
+    "At the mouse": "滑鼠放開處",
+    "Beside the selection needs the app to report where the selected text is; elsewhere the icon follows the mouse.": "「選取文字旁」需要程式提供選取範圍位置，讀不到時圖示仍跟隨滑鼠。",
+    "Keep the icon off other toolbars": "避開其他劃詞工具列",
+    "Moves the icon aside when an app's own selection toolbar, or another window, is where it would appear.": "程式內建的劃詞工具列或其他視窗占住了圖示的位置時，把圖示挪到旁邊。",
+    "Hide the icon when the mouse stays away": "滑鼠一段時間沒靠近時隱藏圖示",
+    "Clicking elsewhere or switching windows always hides the icon; these rules are off by default.": "點擊別處或切換視窗一律會隱藏圖示；以下規則預設關閉。",
+    "Idle time": "等待時間",
+    "seconds": "秒",
+    "Hide the icon when the mouse moves away": "滑鼠移遠時隱藏圖示",
+    "Distance": "距離",
+    "Measured from the icon and the selected text.": "從圖示和選取文字算起。",
+    "Hide the icon when scrolling": "捲動滾輪時隱藏圖示",
+    "Hide the icon when typing": "按下鍵盤時隱藏圖示",
+    "Hide the icon on a right or middle click": "右鍵或中鍵點擊時隱藏圖示"
 }

@@ -85,6 +85,48 @@ pub fn selection_anchor() -> Option<(i32, i32, i32)> {
     None
 }
 
+/// The selection's rectangles - one per line or run - as (left, top,
+/// right, bottom) in physical screen pixels and reading order, from UI
+/// Automation; `None` in compat mode or where the app does not say.
+#[cfg(target_os = "windows")]
+pub fn selection_lines() -> Option<Vec<(i32, i32, i32, i32)>> {
+    if !smart_mode() {
+        return None;
+    }
+    let rects = uia::selection_rects()?;
+    Some(
+        rects
+            .into_iter()
+            .map(|(x, y, w, h)| {
+                (
+                    x.round() as i32,
+                    y.round() as i32,
+                    (x + w).round() as i32,
+                    (y + h).round() as i32,
+                )
+            })
+            .collect(),
+    )
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn selection_lines() -> Option<Vec<(i32, i32, i32, i32)>> {
+    None
+}
+
+/// Whether one of an app's own controls - a button, toolbar or menu, such
+/// as an editor's selection toolbar - is under any of these points. Asks UI
+/// Automation, so only in smart mode.
+#[cfg(target_os = "windows")]
+pub fn app_controls_at(points: &[(i32, i32)]) -> bool {
+    smart_mode() && uia::controls_at(points)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn app_controls_at(_points: &[(i32, i32)]) -> bool {
+    false
+}
+
 /// The selection and whether its control is editable, for an explicit
 /// request (the hotkey): UI Automation first in smart mode, then the copy -
 /// also when UI Automation saw no selection, since the user says there is one.
@@ -509,7 +551,10 @@ mod uia {
     };
     use ::windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement,
-        IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
+        IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_ButtonControlTypeId,
+        UIA_CheckBoxControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
+        UIA_MenuItemControlTypeId, UIA_SplitButtonControlTypeId, UIA_TextPatternId,
+        UIA_ToolBarControlTypeId, UIA_ToolTipControlTypeId, UIA_ValuePatternId, UIA_CONTROLTYPE_ID,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
@@ -645,18 +690,23 @@ mod uia {
         rects
     }
 
-    /// Where the focused control's selection is: (left of its last line,
-    /// top, bottom), in physical screen pixels.
-    pub fn selection_bounds() -> Option<(i32, i32, i32)> {
+    unsafe fn automation() -> Option<IUIAutomation> {
+        let automation: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        if let Ok(automation2) = automation.cast::<IUIAutomation2>() {
+            let _ = automation2.SetConnectionTimeout(CONNECTION_TIMEOUT_MS);
+            let _ = automation2.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS);
+        }
+        Some(automation)
+    }
+
+    /// The focused control's selection as rectangles (x, y, width, height)
+    /// in physical screen pixels, in reading order.
+    pub fn selection_rects() -> Option<Vec<(f64, f64, f64, f64)>> {
         unsafe {
             let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
             let _scope = ComScope(initialized);
-            let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-            if let Ok(automation2) = automation.cast::<IUIAutomation2>() {
-                let _ = automation2.SetConnectionTimeout(CONNECTION_TIMEOUT_MS);
-                let _ = automation2.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS);
-            }
+            let automation = automation()?;
             let element = automation.GetFocusedElement().ok()?;
             let pattern = element
                 .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
@@ -668,6 +718,61 @@ mod uia {
                     rects.extend(range_rects(&range));
                 }
             }
+            (!rects.is_empty()).then_some(rects)
+        }
+    }
+
+    /// Elements that are an app's own controls rather than its text.
+    const CONTROL_TYPES: [UIA_CONTROLTYPE_ID; 8] = [
+        UIA_ButtonControlTypeId,
+        UIA_SplitButtonControlTypeId,
+        UIA_CheckBoxControlTypeId,
+        UIA_ToolBarControlTypeId,
+        UIA_MenuControlTypeId,
+        UIA_MenuBarControlTypeId,
+        UIA_MenuItemControlTypeId,
+        UIA_ToolTipControlTypeId,
+    ];
+
+    /// Whether a control (or the text inside one: its parent or the one
+    /// above) is under any of `points`.
+    pub fn controls_at(points: &[(i32, i32)]) -> bool {
+        unsafe {
+            let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let _scope = ComScope(initialized);
+            let Some(automation) = automation() else {
+                return false;
+            };
+            let walker = automation.ControlViewWalker().ok();
+            points.iter().any(|&(x, y)| {
+                let Ok(mut element) = automation.ElementFromPoint(POINT { x, y }) else {
+                    return false;
+                };
+                for _ in 0..3 {
+                    if element
+                        .CurrentControlType()
+                        .is_ok_and(|kind| CONTROL_TYPES.contains(&kind))
+                    {
+                        return true;
+                    }
+                    let Some(parent) = walker
+                        .as_ref()
+                        .and_then(|walker| walker.GetParentElement(&element).ok())
+                    else {
+                        return false;
+                    };
+                    element = parent;
+                }
+                false
+            })
+        }
+    }
+
+    /// Where the focused control's selection is: (left of its last line,
+    /// top, bottom), in physical screen pixels.
+    pub fn selection_bounds() -> Option<(i32, i32, i32)> {
+        {
+            let rects = selection_rects()?;
             let last = *rects.last()?;
             let top = rects.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
             let bottom = rects

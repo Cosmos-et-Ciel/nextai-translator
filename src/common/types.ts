@@ -170,4 +170,20 @@ export interface ISettings {
     inlineLookupWidth?: number
     /** Process names (one per line) whose selections never show the orb. */
     selectionBlockedApps?: string
+    /** Where the selection icon appears: beside the selected text, or where the mouse was let go. */
+    orbPosition?: 'selection' | 'cursor'
+    /** Move the selection icon off an app's own selection toolbar or another window. */
+    orbAvoidToolbars?: boolean
+    /**
+     * Optional ways for the selection icon to hide, all off by default. A left
+     * click elsewhere or switching windows always hides it.
+     */
+    orbHideOnIdle?: boolean
+    orbIdleSeconds?: number
+    orbHideOnLeave?: boolean
+    /** Logical pixels from the icon and the selected text. */
+    orbLeaveDistance?: number
+    orbHideOnScroll?: boolean
+    orbHideOnKeyboard?: boolean
+    orbHideOnOtherButtons?: boolean
 }

@@ -239,6 +239,64 @@ function SelectionReadModeSelector({ value, onChange, onBlur }: ISelectionReadMo
     )
 }
 
+interface IOrbPositionSelectorProps {
+    value?: 'selection' | 'cursor'
+    onChange?: (value: 'selection' | 'cursor') => void
+    onBlur?: () => void
+}
+
+function OrbPositionSelector({ value, onChange, onBlur }: IOrbPositionSelectorProps) {
+    const { t } = useTranslation()
+
+    return (
+        <SegmentedControl<'selection' | 'cursor'>
+            aria-label={t('Selection icon position')}
+            value={value ?? 'selection'}
+            onChange={onChange}
+            onBlur={onBlur}
+            options={[
+                { label: t('Beside the selection'), id: 'selection' },
+                { label: t('At the mouse'), id: 'cursor' },
+            ]}
+        />
+    )
+}
+
+interface IOrbNumberInputProps {
+    value?: number
+    onChange?: (value: number) => void
+    onBlur?: () => void
+    min: number
+    max: number
+    unit: string
+}
+
+function OrbNumberInput({ value, onChange, onBlur, min, max, unit }: IOrbNumberInputProps) {
+    return (
+        <Input
+            type='number'
+            size='compact'
+            min={min}
+            max={max}
+            value={value === undefined ? '' : String(value)}
+            onChange={(e) => {
+                const next = Number((e.target as HTMLInputElement).value)
+                if (Number.isFinite(next)) {
+                    onChange?.(next)
+                }
+            }}
+            onBlur={() => {
+                if (value !== undefined && (value < min || value > max)) {
+                    onChange?.(Math.min(max, Math.max(min, value)))
+                }
+                onBlur?.()
+            }}
+            endEnhancer={unit}
+            overrides={{ Root: { style: { width: '168px' } } }}
+        />
+    )
+}
+
 interface IMiniMaxAPIURLSelectorProps {
     value?: string
     onChange?: (value: string) => void
@@ -3807,6 +3865,83 @@ export function InnerSettings({
                                     )}
                                 >
                                     <Textarea size='compact' placeholder='mstsc.exe' onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
+                                    name='orbPosition'
+                                    label={t('Selection icon position')}
+                                    caption={t(
+                                        'Beside the selection needs the app to report where the selected text is; elsewhere the icon follows the mouse.'
+                                    )}
+                                >
+                                    <OrbPositionSelector onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
+                                    compact
+                                    name='orbAvoidToolbars'
+                                    label={t('Keep the icon off other toolbars')}
+                                    caption={t(
+                                        "Moves the icon aside when an app's own selection toolbar, or another window, is where it would appear."
+                                    )}
+                                >
+                                    <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
+                                    compact
+                                    name='orbHideOnIdle'
+                                    label={t('Hide the icon when the mouse stays away')}
+                                    caption={t(
+                                        'Clicking elsewhere or switching windows always hides the icon; these rules are off by default.'
+                                    )}
+                                >
+                                    <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && values.orbHideOnIdle && (
+                                <FormItem name='orbIdleSeconds' label={t('Idle time')}>
+                                    <OrbNumberInput min={1} max={600} unit={t('seconds')} onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
+                                    compact
+                                    name='orbHideOnLeave'
+                                    label={t('Hide the icon when the mouse moves away')}
+                                >
+                                    <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && values.orbHideOnLeave && (
+                                <FormItem
+                                    name='orbLeaveDistance'
+                                    label={t('Distance')}
+                                    caption={t('Measured from the icon and the selected text.')}
+                                >
+                                    <OrbNumberInput min={40} max={2000} unit='px' onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem compact name='orbHideOnScroll' label={t('Hide the icon when scrolling')}>
+                                    <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem compact name='orbHideOnKeyboard' label={t('Hide the icon when typing')}>
+                                    <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
+                                    compact
+                                    name='orbHideOnOtherButtons'
+                                    label={t('Hide the icon on a right or middle click')}
+                                >
+                                    <MyCheckbox onBlur={onBlur} />
                                 </FormItem>
                             )}
                         </SettingsGroup>

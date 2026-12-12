@@ -286,5 +286,21 @@
     "Compatible": "Compatible",
     "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.",
     "No selection icon in these apps": "No selection icon in these apps",
-    "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.": "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there."
+    "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.": "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.",
+    "Selection icon position": "Selection icon position",
+    "Beside the selection": "Beside the selection",
+    "At the mouse": "At the mouse",
+    "Beside the selection needs the app to report where the selected text is; elsewhere the icon follows the mouse.": "Beside the selection needs the app to report where the selected text is; elsewhere the icon follows the mouse.",
+    "Keep the icon off other toolbars": "Keep the icon off other toolbars",
+    "Moves the icon aside when an app's own selection toolbar, or another window, is where it would appear.": "Moves the icon aside when an app's own selection toolbar, or another window, is where it would appear.",
+    "Hide the icon when the mouse stays away": "Hide the icon when the mouse stays away",
+    "Clicking elsewhere or switching windows always hides the icon; these rules are off by default.": "Clicking elsewhere or switching windows always hides the icon; these rules are off by default.",
+    "Idle time": "Idle time",
+    "seconds": "seconds",
+    "Hide the icon when the mouse moves away": "Hide the icon when the mouse moves away",
+    "Distance": "Distance",
+    "Measured from the icon and the selected text.": "Measured from the icon and the selected text.",
+    "Hide the icon when scrolling": "Hide the icon when scrolling",
+    "Hide the icon when typing": "Hide the icon when typing",
+    "Hide the icon on a right or middle click": "Hide the icon on a right or middle click"
 }
