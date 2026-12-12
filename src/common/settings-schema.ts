@@ -136,6 +136,7 @@ const fields = {
     selectionReadMode: oneOf(['smart', 'compat']),
     inlineAutoCloseAfterCopy: 'boolean',
     inlineLookupWidth: 'number',
+    selectionBlockedApps: 'string',
 } satisfies Record<keyof ISettings, Field>
 
 export const settingKeys = Object.keys(fields) as (keyof ISettings)[]

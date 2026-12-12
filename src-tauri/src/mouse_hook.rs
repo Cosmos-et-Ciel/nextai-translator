@@ -148,6 +148,10 @@ fn worker(rx: Receiver<HookEvent>) {
     let mut press: Option<Press> = None;
     let mut last_press: Option<(i32, i32, Instant)> = None;
     let mut clicks = 0u32;
+    // Whether a press of the current click sequence was under a text cursor:
+    // some editors (Notepad) show an arrow by the third click of a triple
+    // click, which still selects text.
+    let mut sequence_text_cursor = false;
     loop {
         match rx.recv_timeout(Duration::from_millis(60)) {
             Ok(HookEvent::Press(x, y, at)) => {
@@ -170,13 +174,15 @@ fn worker(rx: Receiver<HookEvent>) {
                 };
                 last_press = Some((x, y, at));
                 let eligible = !on_orb && icons_enabled() && platform::press_target_eligible(x, y);
+                let text_cursor = eligible && platform::cursor_suggests_text();
+                sequence_text_cursor = text_cursor || (clicks > 1 && sequence_text_cursor);
                 press = Some(Press {
                     x,
                     y,
                     at,
                     on_orb,
                     eligible,
-                    text_cursor: eligible && platform::cursor_suggests_text(),
+                    text_cursor: sequence_text_cursor,
                 });
             }
             Ok(HookEvent::Release(x, y, at)) => {
@@ -236,6 +242,9 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
     if platform::foreground_is_own_process() {
         return;
     }
+    if blocked_app_at(p.x, p.y) {
+        return;
+    }
     let delay = if is_multi_click {
         // Leave room for one more click: a triple click selects the
         // paragraph, and only that last gesture is read.
@@ -278,6 +287,38 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
         *ORB_TEXT.lock() = text;
         show_orb(press, (x, y), is_multi_click, editable);
     });
+}
+
+/// The user listed the app under (x, y) as one that never shows the orb.
+fn blocked_app_at(x: i32, y: i32) -> bool {
+    let Some(list) = crate::config::get_config()
+        .ok()
+        .and_then(|c| c.selection_blocked_apps)
+        .filter(|list| !list.trim().is_empty())
+    else {
+        return false;
+    };
+    platform::process_name_at(x, y)
+        .map(|name| is_blocked_app(&name, &list))
+        .unwrap_or(false)
+}
+
+/// Whether `process` (an executable's file name) is on `list`: names
+/// separated by lines, commas or semicolons, case and ".exe" ignored.
+fn is_blocked_app(process: &str, list: &str) -> bool {
+    fn key(name: &str) -> String {
+        let name = name.trim().to_lowercase();
+        let name = name.rsplit(['\\', '/']).next().unwrap_or("").to_string();
+        name.strip_suffix(".exe")
+            .map(str::to_string)
+            .unwrap_or(name)
+    }
+    let process = key(process);
+    !process.is_empty()
+        && list
+            .split(['\n', ',', ';'])
+            .map(key)
+            .any(|entry| !entry.is_empty() && entry == process)
 }
 
 /// Where the orb goes for a selection that ended at `release`, in physical
@@ -597,6 +638,44 @@ mod platform {
         }
     }
 
+    /// The executable file name of the app whose window is at (x, y).
+    pub fn process_name_at(x: i32, y: i32) -> Option<String> {
+        use ::windows::core::PWSTR;
+        use ::windows::Win32::Foundation::CloseHandle;
+        use ::windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let window = WindowFromPoint(POINT { x, y });
+            if window.0.is_null() {
+                return None;
+            }
+            let root = GetAncestor(window, GA_ROOT);
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(if root.0.is_null() { window } else { root }, Some(&mut pid));
+            if pid == 0 {
+                return None;
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buffer = [0u16; 1024];
+            let mut len = buffer.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut len,
+            )
+            .is_ok();
+            let _ = CloseHandle(process);
+            if !ok {
+                return None;
+            }
+            let path = String::from_utf16_lossy(&buffer[..len as usize]);
+            path.rsplit('\\').next().map(str::to_string)
+        }
+    }
+
     /// Gives the focus back to `hwnd` if something else took it.
     pub fn restore_foreground(hwnd: isize) {
         if hwnd == 0 || foreground_window() == hwnd {
@@ -685,6 +764,10 @@ mod platform {
         None
     }
 
+    pub fn process_name_at(_x: i32, _y: i32) -> Option<String> {
+        None
+    }
+
     pub fn restore_foreground(_hwnd: isize) {}
 
     pub fn keyboard_used_since(_since_tick: u32, _last_mouse_tick: u32) -> bool {
@@ -694,7 +777,19 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use super::orb_origin;
+    use super::{is_blocked_app, orb_origin};
+
+    #[test]
+    fn blocked_apps_match_by_file_name() {
+        let list = "Game.exe\n  mstsc \r\n, code.exe; ";
+        assert!(is_blocked_app("game.exe", list));
+        assert!(is_blocked_app("MSTSC.EXE", list));
+        assert!(is_blocked_app("Code.exe", list));
+        assert!(is_blocked_app("C:\\Windows\\System32\\mstsc.exe", list));
+        assert!(!is_blocked_app("notepad.exe", list));
+        assert!(!is_blocked_app("game.exe", ""));
+        assert!(!is_blocked_app("", list));
+    }
 
     const WORK: Option<(i32, i32, i32, i32)> = Some((0, 0, 1920, 1040));
 

@@ -26,14 +26,15 @@
 
 主要自定义改动集中在以下源码文件（`src-tauri/gen/schemas/*.json` 为 Tauri 构建自动同步）：
 
-### 一次划词的完整链路（Phase B 之后）
+### 一次划词的完整链路（Phase C 之后）
 
 ```
 左键手势 ──WH_MOUSE_LL──▶ mouse_hook.rs 钩子回调（只打时间戳、投递通道，绝不做慢活）
                               │
                               ▼  selection-hook-worker 线程
           手势判定：拖选(≥10px 且 ≥120ms) / 双击·三击(系统双击时间与范围)
-          资格过滤：非本进程窗口、WM_NCHITTEST=HTCLIENT、非独占全屏/演示、文本类光标、前台非本进程
+          资格过滤：非本进程窗口、WM_NCHITTEST=HTCLIENT、非独占全屏/演示、文本类光标（多击时同一连击中任一击满足即可）、
+                    前台非本进程、按下点所在程序不在 selectionBlockedApps 黑名单
                               │  延迟 40ms(拖选) / ≤220ms(多击，等可能的下一击)
                               ▼
           取词方式 selectionReadMode：
@@ -55,7 +56,7 @@
               → show + inline-lookup-shown { showSeq, placement, inPlace, sourceEditable }
 ```
 
-快捷键取词（`show_translator_window_with_selected_text_command`）与本地 IPC（`launch_ipc_server`）走同一个 `open_compact_lookup`，只是没有光球锚点，改以鼠标位置 ±14 逻辑像素作为避让行。快捷键取词用 `selection::read_selection()`：smart 模式下 UI Automation 读不到（Unknown）或说"没有选区"（Empty）时都回退复制，因为用户主动按了快捷键。
+快捷键取词（`show_translator_window_with_selected_text_command`）与本地 IPC（`launch_ipc_server`）走同一个 `open_compact_lookup_at`。快捷键取词（Phase C）会用 `selection::selection_anchor()` 找选区位置：smart 模式先取 UI Automation 选区的外接矩形（最后一行左端 + 整体上下沿），取不到再用系统插入符 `GetGUIThreadInfo.rcCaret`；落在鼠标所在显示器工作区内、且高度不超过半屏时以它为锚点，否则（以及 IPC）退回鼠标位置 ±14 逻辑像素。键盘选中文字后按快捷键，浮窗因此出现在文字旁而不是鼠标处。快捷键取词用 `selection::read_selection()`：smart 模式下 UI Automation 读不到（Unknown）或说"没有选区"（Empty）时都回退复制，因为用户主动按了快捷键。
 
 ### 前端（React 18 + TypeScript + `react-jss`）
 
@@ -125,6 +126,14 @@
 
 7b. **设置项（Phase B）**：[types.ts](src/common/types.ts) / [settings-schema.ts](src/common/settings-schema.ts) / [utils.ts](src/common/utils.ts) / [Settings.tsx](src/common/components/Settings.tsx) / 三个 `translation.json`
    - `selectionReadMode: 'smart' | 'compat'`（默认 smart，设置页「取词方式：智能 / 兼容」）、`inlineAutoCloseAfterCopy`（默认 false，「复制后自动收起弹窗」）、`inlineLookupWidth`（浮窗记忆宽度，无界面）。三者都只存本机，不在 WebDAV 同步白名单里。
+   - **Phase C**：`selectionBlockedApps?: string`（设置页「在这些程序中不显示划词图标」，多行文本框）。每行一个进程名，也接受逗号/分号分隔；比较时忽略大小写、路径与 `.exe` 后缀。只影响光球，快捷键取词照常。同样只存本机。
+
+7c. **长文本确认与字体（Phase C）**
+   - [inlineLongText.ts](src/common/components/inlineLongText.ts)：`INLINE_LONG_TEXT_CHARS = 8000`、`countChars`（按码点计数）、`isLongText`（去首尾空白后比较）、`formatCharCount`。有单元测试。
+   - [Translator.tsx](src/common/components/Translator.tsx)：`externalOriginalText` 生效时，若是桌面端、启用紧凑浮窗且超过 8000 字，记下 `heldLongTextRef = { text, flag: translationFlag }` 与 `heldLongChars`。`translateText` 遇到同一原文且 `translationFlag` 未变时直接 `stopLoading()` 返回——**不发请求**；`forceTranslate()`（浮窗「仍然处理」或完整窗口的翻译按钮）让 flag 前进后放行并清除暂扣。快照里多一个 `heldChars`。
+   - [InlineLookupWindow.tsx](src/tauri/windows/InlineLookupWindow.tsx)：收到带 `heldChars` 且原文相符的快照时清空结果、退出加载态，显示 `longTextChars` 提示卡；「仍然处理」= 切骨架 + 发 `inline-lookup-confirm-long`；「在完整界面打开」= `onExpand`（完整窗口里显示原文、不自动翻译）。新划词（`showSkeleton`）会清掉提示卡。
+   - [InlineLookup.tsx](src/common/components/InlineLookup.tsx)：提示卡样式 `noticeBox` / `noticeBtn` / `noticePrimary`（靛蓝系，与红色错误卡同构）。卡片字体改为 `"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif`：拉丁字母走 Win11 的可变字体，中文落到雅黑 UI。
+   - 切回已缓存模式时，`inline-lookup-switch-mode.cached` 额外带 `reasoning` / `thinkingMs`，translator 采用缓存结果时把思考时间写回为 `thinkingStartedAt = 0`、`thinkingEndedAt = thinkingMs`，「已思考 Xs」不再消失。浮窗写缓存时用 `!== undefined` 判断，0 起点不会被当成"没有思考"。
 
 ### 后端（Rust + Tauri v2）
 
@@ -132,6 +141,7 @@
    - 钩子回调只更新 `LAST_MOUSE_TICK`、把左键按下/松开（附 `GetCursorPos` 与时间戳）投递到通道；光球可见时才额外投递移动与滚轮。任何慢操作（Tauri 窗口查询、剪贴板）都在 `selection-hook-worker` 线程，避免超过 `LowLevelHooksTimeout` 被系统静默摘钩。
    - 资格判定见上方链路图；"文本类光标"= I 形光标或应用自绘光标（如编辑器左侧整行选择的反向箭头），系统标准箭头/手形/缩放/十字/忙碌/隐藏光标一律不触发。全屏只排除 `QUNS_RUNNING_D3D_FULL_SCREEN` 与 `QUNS_PRESENTATION_MODE`——`QUNS_BUSY` 会因副屏任意无边框全屏窗口（视频、阅读器）而成立，不能用。
    - `GESTURE` 计数让三击只读一次选区；`READING` 互斥保证同一时刻只有一个取词。
+   - **Phase C**：worker 记录 `sequence_text_cursor`——同一连击序列里任一次按下是文本光标，后续几击都算文本光标（Win11 记事本在第三击时把光标换成箭头，之前三击选整行不出光球）。`blocked_app_at(x, y)` 在出光球前查黑名单：`platform::process_name_at` = `WindowFromPoint` → `GetAncestor(GA_ROOT)` → PID → `QueryFullProcessImageNameW` 取文件名；匹配逻辑在纯函数 `is_blocked_app`（有单元测试）。
    - 光球：`show_orb` 记录命中矩形（松开点 +10 物理像素，边长 36×DPI 缩放）与前台窗口；`fade_out_orb` 发 `thumb-hide` 并在 150ms 后 `close_thumb`（`ORB_EPOCH` 防止误关新光球）；`dismiss_orb_now` 立即关闭（点击光球 / 快捷键取词时）。
    - 点击光球 → `activate_orb` 以选区纵向范围计算 `LookupAnchor { x, top: min(sel_top, 点击点), bottom: max(sel_bottom, 点击点) }`，浮窗不会盖住刚选的那几行。
    - **Phase B**：`ORB_TEXT: Mutex<Option<String>>`（`None` = 惰性光球）；光球位置由纯函数 `orb_origin(press, release, multi_click, scale, work_area)` 计算（有单元测试），工作区来自 `platform::work_area_at`（`GetMonitorInfoW`）；惰性光球点击后在新线程里 `platform::restore_foreground(orb.foreground)` → 等 60ms → 复制取词 → 打开浮窗。
@@ -142,6 +152,7 @@
    - **Phase B**：
      - `mod uia`：MTA `CoInitializeEx`（`ComScope` 守卫）→ `CUIAutomation` → `IUIAutomation2` 设连接 600ms / 事务 400ms 超时（避免卡在无响应程序上）→ `GetFocusedElement`。`CurrentIsPassword` 为真时返回 `Probe::Protected`，任何方式都不读；`ValuePattern.CurrentIsReadOnly` 判断可编辑（取不到时看 `GetGUIThreadInfo` 是否有插入符）；`TextPattern.GetSelection` → 各段 `GetText(200000)`。
      - `smart_mode()`、`probe_selection()`、`focus_has_caret()`、`read_selection()`（快捷键用，见上）。
+     - **Phase C**：`selection_anchor()` → `uia::selection_bounds()`（`TextRange.GetBoundingRectangles` 的 SAFEARRAY<double>，每 4 个数一个矩形，取最后一个的左端与所有矩形的上下沿）或 `uia::caret_bounds()`（`GetGUIThreadInfo` 的 `rcCaret` 经 `ClientToScreen`）。需要 `Win32_System_Ole` feature。
      - `paste_text(text)`：快照剪贴板 → 写入文本并打历史排除标记 → `Ctrl+V` → 等 350ms（浏览器/Electron 异步读剪贴板）→ 原样还原。`send_ctrl_chord(key)` 与 `mark_excluded_from_history()` 由复制、粘贴共用。
 
 10. **[src-tauri/src/windows.rs](src-tauri/src/windows.rs)**
@@ -186,11 +197,12 @@
 | 事件名 | 方向 | Payload / 行为 |
 | :--- | :--- | :--- |
 | `change-text` | Rust → 全局广播 | `string`：新选中的原文。**总在窗口显示之前发出**。`translator` 触发翻译，`inline_lookup` 记 `pendingSource` 并立刻切入骨架屏。 |
-| `translated-text-chunk` | `translator` → `inline_lookup` | `{ text, originalText, sourceLang, targetLang, actionMode, actionName, provider, done, isLoading, error, errorStatus?, runText, runMode?, runTarget?, renderFormat?, isWordMode, reasoning?, thinkingStartedAt?, thinkingEndedAt? }`。`runText` / `runMode` / `runTarget` 是 `text` 所属那次运行的原文、模式与目标语言（与 `originalText` / `actionMode` / `targetLang` 不一致 = 新运行尚未开始，浮窗保持骨架）；`renderFormat` 为当前 Action 的 `outputRenderingFormat`；`isWordMode` 为词典模式；`reasoning` 为推理文本，`thinking*` 为墙钟毫秒；`errorStatus` 为 HTTP 状态码。 |
+| `translated-text-chunk` | `translator` → `inline_lookup` | `{ text, originalText, sourceLang, targetLang, actionMode, actionName, provider, done, isLoading, error, errorStatus?, runText, runMode?, runTarget?, renderFormat?, isWordMode, reasoning?, thinkingStartedAt?, thinkingEndedAt? }`。`runText` / `runMode` / `runTarget` 是 `text` 所属那次运行的原文、模式与目标语言（与 `originalText` / `actionMode` / `targetLang` 不一致 = 新运行尚未开始，浮窗保持骨架）；`renderFormat` 为当前 Action 的 `outputRenderingFormat`；`isWordMode` 为词典模式；`reasoning` 为推理文本，`thinking*` 为墙钟毫秒（从缓存恢复时为 `0..thinkingMs`）；`errorStatus` 为 HTTP 状态码；`heldChars`（Phase C）有值表示该原文超过 8000 字、正等待确认，浮窗显示长文本提示卡。 |
 | `inline-lookup-ready` | `inline_lookup` → `translator` | `{}`：极简窗首次挂载或重新显示时主动拉取最新快照，消除冷启动竞态。 |
 | `inline-lookup-shown` | Rust → `inline_lookup` | `{ showSeq: number, placement: { placement: 'below' \| 'above', anchorX, anchorTop, anchorBottom, gap, workX, workY, workWidth, workHeight, scale } \| null, inPlace: boolean, sourceEditable: boolean }`（物理像素）。`placement` 为 `null` 表示沿用原位置（已置顶的浮窗再次显示）；`inPlace` 为真时只原地刷新（`refreshTick`），不重放入场；`sourceEditable` 决定是否显示「替换」。前端据此作废进行中的关闭、重放入场、锚定生长方向。首次显示会创建窗口，页面来不及收这个事件，靠 `getInlineLookupShown()` 补取。 |
 | `inline-lookup-dismiss` | `translator` → `inline_lookup` | `{}`：请浮窗走正常退场流程（动画 → `dismissInlineLookupWindow`）。打开设置页时使用。 |
-| `inline-lookup-switch-mode` | `inline_lookup` → `translator` | `{ mode: 'translate' \| 'polishing' \| 'summarize' \| 'analyze', cached?: { source, text, targetLang?, isWordMode } }`：切换 Action 并立即重新流式生成；带 `cached` 时 translator 直接采用这份结果，不重新请求。 |
+| `inline-lookup-switch-mode` | `inline_lookup` → `translator` | `{ mode: 'translate' \| 'polishing' \| 'summarize' \| 'analyze', cached?: { source, text, targetLang?, isWordMode, reasoning?, thinkingMs? } }`：切换 Action 并立即重新流式生成；带 `cached` 时 translator 直接采用这份结果（含思考时长），不重新请求。 |
+| `inline-lookup-confirm-long` | `inline_lookup` → `translator` | `{}`（Phase C）：用户确认处理被暂扣的长文本，translator 调 `forceTranslate()` 放行。 |
 | `inline-lookup-stop` | `inline_lookup` → `translator` | `{}`：中止当前请求（`abort('stop')`），保留已生成的部分。 |
 | `inline-lookup-set-target-lang` | `inline_lookup` → `translator` | `{ lang: LangCode }`：改目标语言（同时 `stopAutomaticallyChangeTargetLang`）并重新运行。 |
 | `inline-lookup-retry` | `inline_lookup` → `translator` | `{}`：调用 `forceTranslate()` 绕过缓存重新生成。 |
@@ -294,7 +306,9 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 6. **⚠️ 取词判定的已知边界**
    - 依赖"文本类光标"：极少数用系统标准箭头选文字的程序（例如在网页正文左侧空白处开始拖选）只有在松开时光标回到 I 形才会出光球；快捷键取词不受影响。
    - 兼容模式（或 UI Automation 读不到的程序）下，目标程序自己的 Ctrl+C 仍会把选中文本记入 Win+V 剪贴板历史（我们只能给"还原"那次写入打排除标记）；智能模式下支持 TextPattern 的程序（记事本、Office、浏览器等）完全不碰剪贴板。
-   - 已知问题（待查）：在记事本里**三击**选整行不出光球（双击、拖选正常）。
+   - 三击：部分编辑器（Win11 记事本）第三击时光标已不是 I 形，所以文本光标判定按"整个连击序列"算（Phase C 修复）。改动光标判定时别把它退回到逐击判断。
+   - 黑名单按**按下点下方窗口**的进程判定（不是前台窗口）：跨程序拖选以起点为准。
+   - 快捷键浮窗锚点：插入符矩形来自目标线程坐标，DPI 不感知的老程序在缩放屏上可能偏移；超出鼠标所在屏或高度超过半屏时自动退回鼠标定位。
 8. **⚠️ 懒创建窗口与隐藏页面**
    - 浮窗由第一次显示创建，Rust 发出的第一条事件会在页面监听前丢失：新增"显示时才需要的状态"要么放进 `LAST_INLINE_SHOWN` 这类可补取的位置，要么让页面挂载后主动拉取。
    - 隐藏后的 WebView2 可能被挂起：需要在关闭浮窗后执行的命令（如替换），要在调用关闭**之前**发出，由 Rust 自己负责关窗。
@@ -308,9 +322,37 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 ## 7. 后续可迭代方向建议
 
 - **极简浮窗体验增强**
-  - 增加「划词后直接弹出极简窗（跳过光球二次点击）」开关，以及应用黑名单（如游戏/全屏视频不弹）。
+  - 增加「划词后直接弹出极简窗（跳过光球二次点击）」开关。（应用黑名单已在 Phase C 完成。）
   - 支持用户自定义的 Action 动态同步到极简窗模式栏（目前固定展示内置 4 项：翻译 / 润色 / 总结 / 解释），或在溢出时提供下拉微菜单。
   - 增加 **一键收藏生词（★）**、**截图 OCR 入口**。（替换原文、思考抽屉已在 Phase B 完成。）
 - **视觉与主题升级**
   - 支持用户可选多种精致预设主题（如 Porcelain 瓷白 / Obsidian 曜石 / Dawn 晨曦 / Windows 11 Mica 亚克力真模糊）。
-  - 同步重构完整版 `TranslatorWindow` 与 `SettingsWindow` 的视觉风格，去除老旧 BaseUI 质感，与极简浮窗保持统一的设计系统。
+  - 同步重构完整版 `TranslatorWindow` 与 `SettingsWindow` 的视觉风格，去除老旧 BaseUI 质感，与极简浮窗保持统一的设计系统——方案见第 8 节。
+
+---
+
+## 8. 完整界面视觉统一方案（P2-7，仅方案，未实施）
+
+**目标**：完整翻译窗口与设置页看起来和极简浮窗是同一个产品——同样的材质、圆角、字体、强调色与动效；不改功能、不改事件契约。
+
+**现状**：`Translator.tsx`（约 3700 行）与 `Settings.tsx` 混用 BaseUI（`baseui-sd`，22 个组件文件引用）、Styletron 与 `react-jss`；颜色来自 BaseUI 主题对象，圆角/阴影/字号各写各的。浮窗的样式值则硬编码在 `InlineLookup.tsx` 里。
+
+**分四步，每步可单独发布、单独回退：**
+
+1. **抽设计令牌**（无视觉变化）
+   - 新建 `src/common/design/tokens.ts`：`surface`（light 瓷白 / dark 曜石两套渐变、描边、内高光）、`radius`（16 / 10 / 8 / 7.5）、`space`、`font`（与浮窗同一 Segoe UI Variable 字体栈、字号阶梯 11.5 / 12.5 / 13 / 14.5）、`accent`（#6366f1 / #a855f7 / #06b6d4、成功 #10b981、错误红）、`motion`（入场 240ms 阻尼、退场 130ms、弹簧 240–280ms）。
+   - `InlineLookup.tsx` 改为引用令牌，渲染结果逐像素不变（截图对比验收）。
+2. **BaseUI 主题覆盖**（全局一次到位、改动面最小）
+   - 用 `createTheme` / `createDarkTheme` 的 overrides 把 BaseUI 的 `colors`（primary、background、border）、`typography` 字体族、`borders.radius*`、`animation` 时长曲线映射到令牌。按钮、输入框、Select、Checkbox 立刻跟上浮窗配色与圆角。
+   - 风险：BaseUI 部分组件写死圆角；用 `overrides.Root` 局部补，不 fork 组件。
+3. **完整翻译窗口外观**
+   - 窗口底色用浮窗卡片的渐变与描边；顶部语言栏与模式选择改成浮窗同款"模式轨道 + 胶囊"（复用 `InlineLookup` 的 `modeTrack` / `modeIndicator` / `modeTab` 样式，抽到共享 `ModeRail` 组件）；结果区沿用浮窗的思考抽屉与错误卡（`ThinkingBlock`、`renderError` 抽成共享组件）。
+   - 底部工具栏图标统一为浮窗的 14px 线性图标与 7.5px 胶囊按钮。
+   - 不动：编辑区逻辑、快捷键、历史/生词本数据流。
+4. **设置页**
+   - 分组卡片 `SettingsGroup` 换成浮窗材质（16px 圆角、内高光），行高与说明文字字号对齐令牌；顶部 Tab 改为模式轨道样式；「保存」按钮用强调色实心胶囊。
+   - 暗色模式逐页截图核对对比度（说明文字不低于 4.5:1）。
+
+**验收**：每步前后在亮/暗两种主题下截取完整窗口、设置页、浮窗三处，对比圆角、字体、强调色一致；`tsc`、vitest、renderer 构建通过；浮窗截图在第 1 步前后无差异。
+
+**估算**：第 1–2 步约半天（改动集中、可快速回退）；第 3–4 步各约 1 天，主要成本在 `Translator.tsx` 的样式拆分与暗色核对。建议先做 1–2 步看整体观感再决定 3–4 步的取舍。

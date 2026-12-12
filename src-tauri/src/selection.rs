@@ -66,6 +66,25 @@ pub fn focus_has_caret() -> bool {
     false
 }
 
+/// Where the selection is on screen, in physical pixels: the left edge of
+/// its last line and its top and bottom - or, failing that, the text caret.
+/// For placing the popup when the hotkey was pressed (the mouse may be
+/// anywhere after a keyboard selection).
+#[cfg(target_os = "windows")]
+pub fn selection_anchor() -> Option<(i32, i32, i32)> {
+    let bounds = if smart_mode() {
+        uia::selection_bounds()
+    } else {
+        None
+    };
+    bounds.or_else(uia::caret_bounds)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn selection_anchor() -> Option<(i32, i32, i32)> {
+    None
+}
+
 /// The selection and whether its control is editable, for an explicit
 /// request (the hotkey): UI Automation first in smart mode, then the copy -
 /// also when UI Automation saw no selection, since the user says there is one.
@@ -479,9 +498,14 @@ mod win {
 #[cfg(target_os = "windows")]
 mod uia {
     use ::windows::core::Interface;
+    use ::windows::Win32::Foundation::POINT;
+    use ::windows::Win32::Graphics::Gdi::ClientToScreen;
     use ::windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
+    };
+    use ::windows::Win32::System::Ole::{
+        SafeArrayAccessData, SafeArrayDestroy, SafeArrayUnaccessData,
     };
     use ::windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement,
@@ -558,6 +582,103 @@ mod uia {
                 }
             }
             Some(text)
+        }
+    }
+
+    /// The system caret of the foreground app: (left, top, bottom).
+    pub fn caret_bounds() -> Option<(i32, i32, i32)> {
+        unsafe {
+            let foreground = GetForegroundWindow();
+            if foreground.0.is_null() {
+                return None;
+            }
+            let thread = GetWindowThreadProcessId(foreground, None);
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            GetGUIThreadInfo(thread, &mut info).ok()?;
+            if info.hwndCaret.0.is_null() {
+                return None;
+            }
+            let rect = info.rcCaret;
+            let mut top_left = POINT {
+                x: rect.left,
+                y: rect.top,
+            };
+            let mut bottom = POINT {
+                x: rect.left,
+                y: rect.bottom,
+            };
+            if !ClientToScreen(info.hwndCaret, &mut top_left).as_bool()
+                || !ClientToScreen(info.hwndCaret, &mut bottom).as_bool()
+            {
+                return None;
+            }
+            (bottom.y > top_left.y).then_some((top_left.x, top_left.y, bottom.y))
+        }
+    }
+
+    /// The bounding rectangles (x, y, width, height) of a text range.
+    unsafe fn range_rects(
+        range: &::windows::Win32::UI::Accessibility::IUIAutomationTextRange,
+    ) -> Vec<(f64, f64, f64, f64)> {
+        let Ok(array) = range.GetBoundingRectangles() else {
+            return Vec::new();
+        };
+        if array.is_null() {
+            return Vec::new();
+        }
+        let mut rects = Vec::new();
+        let count = (*array).rgsabound[0].cElements as usize;
+        let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
+        if SafeArrayAccessData(array, &mut data).is_ok() && !data.is_null() {
+            let values = std::slice::from_raw_parts(data as *const f64, count);
+            for rect in values.chunks_exact(4) {
+                if rect[2] > 0.0 && rect[3] > 0.0 {
+                    rects.push((rect[0], rect[1], rect[2], rect[3]));
+                }
+            }
+            let _ = SafeArrayUnaccessData(array);
+        }
+        let _ = SafeArrayDestroy(array);
+        rects
+    }
+
+    /// Where the focused control's selection is: (left of its last line,
+    /// top, bottom), in physical screen pixels.
+    pub fn selection_bounds() -> Option<(i32, i32, i32)> {
+        unsafe {
+            let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let _scope = ComScope(initialized);
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            if let Ok(automation2) = automation.cast::<IUIAutomation2>() {
+                let _ = automation2.SetConnectionTimeout(CONNECTION_TIMEOUT_MS);
+                let _ = automation2.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS);
+            }
+            let element = automation.GetFocusedElement().ok()?;
+            let pattern = element
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .ok()?;
+            let ranges = pattern.GetSelection().ok()?;
+            let mut rects = Vec::new();
+            for index in 0..ranges.Length().ok()? {
+                if let Ok(range) = ranges.GetElement(index) {
+                    rects.extend(range_rects(&range));
+                }
+            }
+            let last = *rects.last()?;
+            let top = rects.iter().map(|r| r.1).fold(f64::INFINITY, f64::min);
+            let bottom = rects
+                .iter()
+                .map(|r| r.1 + r.3)
+                .fold(f64::NEG_INFINITY, f64::max);
+            Some((
+                last.0.round() as i32,
+                top.round() as i32,
+                bottom.round() as i32,
+            ))
         }
     }
 

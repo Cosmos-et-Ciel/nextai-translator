@@ -41,6 +41,8 @@ interface ChunkPayload {
     thinkingStartedAt?: number
     thinkingEndedAt?: number
     errorStatus?: number
+    /** The translator holds this long selection until the user confirms. */
+    heldChars?: number
 }
 
 interface ShownPayload {
@@ -80,6 +82,7 @@ export function InlineLookupWindow() {
     const [placement, setPlacement] = useState<InlinePlacement | null>(null)
     const [sourceEditable, setSourceEditable] = useState(false)
     const [autoRetryLeft, setAutoRetryLeft] = useState<number | undefined>()
+    const [longTextChars, setLongTextChars] = useState<number | undefined>()
 
     const updatingPin = useRef(false)
     const pinnedRef = useRef(false)
@@ -136,6 +139,7 @@ export function InlineLookupWindow() {
     }, [])
 
     const showSkeleton = useCallback(() => {
+        setLongTextChars(undefined)
         setTranslatedText('')
         setErrorMessage('')
         setErrorStatus(undefined)
@@ -260,6 +264,17 @@ export function InlineLookupWindow() {
                 }
 
                 if (payload.targetLang) setTargetLang(payload.targetLang)
+                // A long selection: the translator waits for a confirmation.
+                if (payload.heldChars && payload.originalText && sameSource(payload.originalText, sourceRef.current)) {
+                    setTranslatedText('')
+                    setErrorMessage('')
+                    setErrorStatus(undefined)
+                    clearThinking()
+                    setIsLoading(false)
+                    setLongTextChars(payload.heldChars)
+                    return
+                }
+                setLongTextChars(undefined)
                 if (verdict === 'pending') {
                     showSkeleton()
                     return
@@ -292,8 +307,9 @@ export function InlineLookupWindow() {
                             isWordMode: Boolean(payload.isWordMode),
                             provider: payload.provider,
                             reasoning: payload.reasoning,
+                            // A restored result reports its thinking as 0..ms.
                             thinkingMs:
-                                payload.thinkingStartedAt && payload.thinkingEndedAt
+                                payload.thinkingStartedAt !== undefined && payload.thinkingEndedAt !== undefined
                                     ? payload.thinkingEndedAt - payload.thinkingStartedAt
                                     : undefined,
                         })
@@ -316,7 +332,7 @@ export function InlineLookupWindow() {
         return () => {
             unlisten?.()
         }
-    }, [showSkeleton])
+    }, [showSkeleton, clearThinking])
 
     const handleClose = useCallback(async () => {
         if (closingRef.current) return
@@ -449,6 +465,8 @@ export function InlineLookupWindow() {
                         text: cached.text,
                         targetLang: cached.targetLang,
                         isWordMode: cached.isWordMode,
+                        reasoning: cached.reasoning,
+                        thinkingMs: cached.thinkingMs,
                     },
                 }).catch(console.error)
                 return
@@ -487,6 +505,11 @@ export function InlineLookupWindow() {
         showSkeleton()
         void emitTo('translator', 'inline-lookup-retry', {}).catch(console.error)
     }, [showSkeleton, cancelAutoRetry])
+
+    const handleConfirmLong = useCallback(() => {
+        showSkeleton()
+        void emitTo('translator', 'inline-lookup-confirm-long', {}).catch(console.error)
+    }, [showSkeleton])
 
     const handleStop = useCallback(() => {
         stopRequestedRef.current = true
@@ -571,6 +594,8 @@ export function InlineLookupWindow() {
                             placement={placement}
                             sourceEditable={sourceEditable}
                             autoRetryLeft={autoRetryLeft}
+                            longTextChars={longTextChars}
+                            onConfirmLong={handleConfirmLong}
                             onCancelAutoRetry={cancelAutoRetry}
                             onSwitchMode={handleSwitchMode}
                             onSetTargetLang={handleSetTargetLang}

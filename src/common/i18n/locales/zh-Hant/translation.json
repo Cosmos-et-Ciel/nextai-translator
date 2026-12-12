@@ -282,5 +282,7 @@
     "Selection reading": "取詞方式",
     "Smart": "智慧",
     "Compatible": "相容",
-    "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "智慧：透過系統輔助功能讀取選取文字，不動剪貼簿；讀不到時，點擊懸浮圖示才複製讀取。相容：一律透過複製讀取選取文字。"
+    "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "智慧：透過系統輔助功能讀取選取文字，不動剪貼簿；讀不到時，點擊懸浮圖示才複製讀取。相容：一律透過複製讀取選取文字。",
+    "No selection icon in these apps": "在這些程式中不顯示劃詞圖示",
+    "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.": "每行一個行程名稱，例如 game.exe、mstsc.exe。快捷鍵取詞不受影響。"
 }

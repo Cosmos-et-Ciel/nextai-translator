@@ -68,6 +68,7 @@ import { actionService } from '../services/action'
 import { historyService } from '../services/history'
 import { ActionManager } from './ActionManager'
 import { TranslationHistory } from './TranslationHistory'
+import { countChars, isLongText } from './inlineLongText'
 import { GrMoreVertical } from 'react-icons/gr'
 import { StatefulPopover } from 'baseui-sd/popover'
 import { StatefulMenu } from 'baseui-sd/menu'
@@ -786,6 +787,8 @@ function InnerTranslator(props: IInnerTranslatorProps) {
     }, [])
 
     const [translationFlag, forceTranslate] = useReducer((x: number) => x + 1, 0)
+    const translationFlagRef = useRef(translationFlag)
+    translationFlagRef.current = translationFlag
     const translationIDRef = useRef(0)
     const skipNextTranslateRef = useRef(false)
     const historyEntryIdRef = useRef<number | null>(null)
@@ -1158,7 +1161,13 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         targetLang?: string
         text: string
         isWordMode: boolean
+        reasoning?: string
+        thinkingMs?: number
     } | null>(null)
+    // A long selection from the popup waits here until the user confirms it
+    // (`forceTranslate` moves `translationFlag` past `flag`).
+    const heldLongTextRef = useRef<{ text: string; flag: number } | null>(null)
+    const [heldLongChars, setHeldLongChars] = useState<number | undefined>()
     const [translatedLines, setTranslatedLines] = useState<string[]>([])
     const [speakingOutputRange, setSpeakingOutputRange] = useState<[number, number]>()
     const [isWordMode, setIsWordMode] = useState(false)
@@ -1296,6 +1305,15 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         if (externalOriginalText === undefined) {
             return
         }
+        // The popup asks before it sends a long selection; the full window
+        // shows the text and the user starts it there.
+        if (isDesktopApp() && settings.useCompactLookup !== false && isLongText(externalOriginalText)) {
+            heldLongTextRef.current = { text: externalOriginalText, flag: translationFlagRef.current }
+            setHeldLongChars(countChars(externalOriginalText.trim()))
+        } else {
+            heldLongTextRef.current = null
+            setHeldLongChars(undefined)
+        }
         setActivateAction((action) => {
             if (!action) {
                 setTranslateDeps((v) => {
@@ -1314,7 +1332,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         })
         setSelectedWord('')
         setHighlightWords([])
-    }, [externalOriginalText, getTranslateDeps, props.uuid])
+    }, [externalOriginalText, getTranslateDeps, props.uuid, settings.useCompactLookup])
 
     useEffect(() => {
         setEditableText(translateDeps.text)
@@ -1436,6 +1454,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             thinkingStartedAt,
             thinkingEndedAt,
             errorStatus,
+            heldChars: heldLongChars,
         }
         inlineLookupSnapshotRef.current = payload
         import('@tauri-apps/api/event').then(({ emitTo }) => {
@@ -1463,6 +1482,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         thinkingStartedAt,
         thinkingEndedAt,
         errorStatus,
+        heldLongChars,
     ])
 
     // Bidirectional control bridge from the minimalist floating lookup popup
@@ -1477,7 +1497,14 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             })
             const u2 = await listen<{
                 mode: string
-                cached?: { source: string; text: string; targetLang?: string; isWordMode?: boolean }
+                cached?: {
+                    source: string
+                    text: string
+                    targetLang?: string
+                    isWordMode?: boolean
+                    reasoning?: string
+                    thinkingMs?: number
+                }
             }>('inline-lookup-switch-mode', ({ payload }) => {
                 const mode = payload?.mode
                 if (!mode || !actions) return
@@ -1491,6 +1518,8 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                           targetLang: cached.targetLang,
                           text: cached.text,
                           isWordMode: Boolean(cached.isWordMode),
+                          reasoning: cached.reasoning,
+                          thinkingMs: cached.thinkingMs,
                       }
                     : null
                 skipNextTranslateRef.current = false
@@ -1528,6 +1557,10 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 stopLoading()
                 setActionStr('Stopped')
             })
+            const u7 = await listen('inline-lookup-confirm-long', () => {
+                skipNextTranslateRef.current = false
+                forceTranslate()
+            })
             const u6 = await listen<{ lang: LangCode }>('inline-lookup-set-target-lang', ({ payload }) => {
                 const lang = payload?.lang
                 if (!lang) return
@@ -1544,8 +1577,9 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 u4()
                 u5()
                 u6()
+                u7()
             } else {
-                unlisteners.push(u1, u2, u3, u4, u5, u6)
+                unlisteners.push(u1, u2, u3, u4, u5, u6, u7)
             }
         })()
         return () => {
@@ -1703,6 +1737,15 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 stopLoading()
                 return
             }
+            const held = heldLongTextRef.current
+            if (held && held.text === text) {
+                if (translationFlag === held.flag) {
+                    stopLoading()
+                    return
+                }
+                heldLongTextRef.current = null
+                setHeldLongChars(undefined)
+            }
             setShowWordbookButtons(false)
             const actionMode = action.mode
             const actionStrItem = actionMode
@@ -1835,6 +1878,12 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 afterTranslate('stop')
                 setIsWordMode(restore.isWordMode)
                 setTranslatedText(restore.text)
+                // Keep the "已思考 Xs" line the cached result had.
+                if (restore.thinkingMs !== undefined) {
+                    setReasoningText(restore.reasoning ?? '')
+                    setThinkingStartedAt(0)
+                    setThinkingEndedAt(restore.thinkingMs)
+                }
                 finishTrace('popup-restore')
                 return
             }

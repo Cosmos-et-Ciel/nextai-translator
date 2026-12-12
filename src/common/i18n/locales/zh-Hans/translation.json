@@ -311,5 +311,7 @@
     "Selection reading": "取词方式",
     "Smart": "智能",
     "Compatible": "兼容",
-    "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "智能：通过系统辅助功能读取选中文本，不动剪贴板；读不到时，点击悬浮图标才复制读取。兼容：始终通过复制读取选中文本。"
+    "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "智能：通过系统辅助功能读取选中文本，不动剪贴板；读不到时，点击悬浮图标才复制读取。兼容：始终通过复制读取选中文本。",
+    "No selection icon in these apps": "在这些程序中不显示划词图标",
+    "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.": "每行一个进程名，例如 game.exe、mstsc.exe。快捷键取词不受影响。"
 }

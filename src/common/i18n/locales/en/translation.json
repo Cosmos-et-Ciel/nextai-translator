@@ -284,5 +284,7 @@
     "Selection reading": "Selection reading",
     "Smart": "Smart",
     "Compatible": "Compatible",
-    "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection."
+    "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.",
+    "No selection icon in these apps": "No selection icon in these apps",
+    "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.": "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there."
 }

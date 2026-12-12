@@ -3798,6 +3798,17 @@ export function InnerSettings({
                                     <SelectionReadModeSelector onBlur={onBlur} />
                                 </FormItem>
                             )}
+                            {isTauri && (
+                                <FormItem
+                                    name='selectionBlockedApps'
+                                    label={t('No selection icon in these apps')}
+                                    caption={t(
+                                        'One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.'
+                                    )}
+                                >
+                                    <Textarea size='compact' placeholder='mstsc.exe' onBlur={onBlur} />
+                                </FormItem>
+                            )}
                         </SettingsGroup>
                         <PerActionModelConfig settings={values} hidden={activeTab !== 'general'} />
                         <SettingsGroup title={t('Desktop behavior')} hidden={!isDesktopApp || activeTab !== 'general'}>

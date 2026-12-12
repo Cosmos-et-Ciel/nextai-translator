@@ -51,6 +51,8 @@ pub struct Config {
     pub selection_read_mode: Option<String>,
     /// The inline popup's width the user last chose, in logical pixels.
     pub inline_lookup_width: Option<f64>,
+    /// Process names, one per line, whose selections never show the orb.
+    pub selection_blocked_apps: Option<String>,
 }
 
 static CONFIG_CACHE: Mutex<Option<Config>> = Mutex::new(None);

@@ -168,4 +168,6 @@ export interface ISettings {
     inlineAutoCloseAfterCopy?: boolean
     /** The inline popup's width the user last chose, in logical pixels. */
     inlineLookupWidth?: number
+    /** Process names (one per line) whose selections never show the orb. */
+    selectionBlockedApps?: string
 }

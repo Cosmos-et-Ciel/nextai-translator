@@ -139,14 +139,31 @@ pub async fn show_translator_window_with_selected_text_command() {
 
     // Reading the selection waits on UI Automation or the target app's copy;
     // keep that wait off the async runtime's worker threads.
-    let (selected_text, editable) =
-        tauri::async_runtime::spawn_blocking(crate::selection::read_selection)
-            .await
-            .unwrap_or_default();
+    let (selected_text, editable, bounds) = tauri::async_runtime::spawn_blocking(|| {
+        let (text, editable) = crate::selection::read_selection();
+        let bounds = if text.trim().is_empty() {
+            None
+        } else {
+            crate::selection::selection_anchor()
+        };
+        (text, editable, bounds)
+    })
+    .await
+    .unwrap_or_default();
     set_source_editable(editable);
 
     if use_compact && !selected_text.trim().is_empty() {
-        open_compact_lookup(selected_text);
+        // After a keyboard selection the mouse can be anywhere: open the
+        // popup at the selection when it is on the cursor's screen.
+        let anchor = bounds.and_then(|(x, top, bottom)| {
+            let work = get_current_monitor().work_area().clone();
+            let (wx, wy) = (work.position.x, work.position.y);
+            let (ww, wh) = (work.size.width as i32, work.size.height as i32);
+            let on_screen =
+                x >= wx && x < wx + ww && bottom > wy && top < wy + wh && bottom - top < wh / 2;
+            on_screen.then_some(LookupAnchor { x, top, bottom })
+        });
+        open_compact_lookup_at(selected_text, anchor);
         return;
     }
 

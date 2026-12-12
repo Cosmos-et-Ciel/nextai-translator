@@ -11,6 +11,7 @@ import { getLangConfig, LangCode } from '../lang'
 import { parseResultParagraphs, type ResultLine } from './inlineResultFormat'
 import { classifyInlineError } from './inlineErrors'
 import { fitPopupHeight, isScrolledToBottom } from './inlineFit'
+import { formatCharCount } from './inlineLongText'
 
 export interface MinimalModeItem {
     mode: string
@@ -141,8 +142,10 @@ const useStyles = createUseStyles({
                 : '0 16px 36px -8px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
             animation: '$cardEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards',
             transformOrigin: 'top left',
+            // Segoe UI Variable Text (Windows 11) for Latin text, YaHei UI for
+            // CJK: clearer mixed-script lines than one font for both.
             fontFamily:
-                '"Inter", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+                '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif',
             WebkitFontSmoothing: 'antialiased',
             MozOsxFontSmoothing: 'grayscale',
         }
@@ -671,6 +674,48 @@ const useStyles = createUseStyles({
             wordBreak: 'break-word',
         }
     },
+    'noticeBox': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+            padding: '10px 12px',
+            borderRadius: '11px',
+            background: isDark ? 'rgba(129, 140, 248, 0.10)' : 'rgba(238, 242, 255, 0.85)',
+            border: `1px solid ${isDark ? 'rgba(129, 140, 248, 0.24)' : 'rgba(99, 102, 241, 0.16)'}`,
+            color: isDark ? 'rgba(224, 231, 255, 0.92)' : 'rgba(49, 46, 129, 0.9)',
+            fontSize: '12.5px',
+            lineHeight: 1.55,
+            animation: '$textFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+        }
+    },
+    'noticeBtn': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'border': `1px solid ${isDark ? 'rgba(129, 140, 248, 0.32)' : 'rgba(99, 102, 241, 0.22)'}`,
+            'background': isDark ? 'rgba(129, 140, 248, 0.14)' : '#ffffff',
+            'color': isDark ? '#e0e7ff' : '#4338ca',
+            'fontFamily': 'inherit',
+            'fontSize': '11.5px',
+            'fontWeight': 500,
+            'padding': '4px 10px',
+            'borderRadius': '7px',
+            'cursor': 'pointer',
+            'transition': 'transform 140ms ease, background 150ms ease',
+            '&:hover': {
+                background: isDark ? 'rgba(129, 140, 248, 0.24)' : '#eef2ff',
+            },
+            '&:active': {
+                transform: 'scale(0.95)',
+            },
+        }
+    },
+    'noticePrimary': (props: IThemedStyleProps) => ({
+        background: `${props.themeType === 'dark' ? 'rgba(99, 102, 241, 0.42)' : '#4f46e5'} !important`,
+        borderColor: `${props.themeType === 'dark' ? 'rgba(129, 140, 248, 0.5)' : '#4f46e5'} !important`,
+        color: '#ffffff !important',
+    }),
     'errorTitle': {
         fontSize: '13px',
         fontWeight: 600,
@@ -1089,6 +1134,9 @@ export interface InlineLookupProps {
     sourceEditable?: boolean
     /** Seconds until the automatic retry after a rate limit. */
     autoRetryLeft?: number
+    /** The selection is long and waits for the user before it is sent. */
+    longTextChars?: number
+    onConfirmLong?: () => void
     onCancelAutoRetry?: () => void
     onSwitchMode?: (mode: string) => void
     onSetTargetLang?: (lang: LangCode) => void
@@ -1124,6 +1172,8 @@ export function InlineLookup({
     placement = null,
     sourceEditable = false,
     autoRetryLeft,
+    longTextChars,
+    onConfirmLong,
     onCancelAutoRetry,
     onSwitchMode,
     onSetTargetLang,
@@ -1585,6 +1635,29 @@ export function InlineLookup({
     const showSkeleton = isLoading && !translatedText && !hasThinking
     const showError = !isLoading && Boolean(errorMessage) && !translatedText
 
+    const renderLongText = (chars: number) => (
+        <div className={styles.noticeBox}>
+            <div className={styles.errorTitle}>这段文字较长（{formatCharCount(chars)} 字）</div>
+            <div className={styles.errorHint}>处理会花较多时间和额度，确认后再发送。</div>
+            <div className={styles.errorActions}>
+                {onConfirmLong && (
+                    <button
+                        type='button'
+                        className={`${styles.noticeBtn} ${styles.noticePrimary}`}
+                        onClick={onConfirmLong}
+                    >
+                        仍然处理
+                    </button>
+                )}
+                {onExpand && (
+                    <button type='button' className={styles.noticeBtn} onClick={onExpand}>
+                        在完整界面打开
+                    </button>
+                )}
+            </div>
+        </div>
+    )
+
     const renderError = (info: NonNullable<typeof errorInfo>) => {
         const counting = autoRetryLeft !== undefined
         const hint = counting ? `${autoRetryLeft} 秒后自动重试` : info.hint
@@ -1890,7 +1963,9 @@ export function InlineLookup({
                                 classes={styles}
                             />
                         )}
-                        {showSkeleton ? (
+                        {longTextChars !== undefined && !isLoading ? (
+                            renderLongText(longTextChars)
+                        ) : showSkeleton ? (
                             <div className={styles.skeletonBox}>
                                 <div className={styles.skeletonStatus}>
                                     <span className={styles.statusDot} />
