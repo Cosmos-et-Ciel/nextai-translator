@@ -103,6 +103,10 @@ const useStyles = createUseStyles({
         '0%': { opacity: 0, transform: 'translateY(-4px) scale(0.97)' },
         '100%': { opacity: 1, transform: 'translateY(0) scale(1)' },
     },
+    '@keyframes menuUp': {
+        '0%': { opacity: 0, transform: 'translateY(4px) scale(0.97)' },
+        '100%': { opacity: 1, transform: 'translateY(0) scale(1)' },
+    },
     '@keyframes popCheck': {
         '0%': { opacity: 0, transform: 'scale(0.6)' },
         '65%': { opacity: 1, transform: 'scale(1.15)' },
@@ -291,48 +295,106 @@ const useStyles = createUseStyles({
     'pinIconPinned': {
         transform: 'rotate(0deg)',
     },
-    'sourceStrip': (props: IThemedStyleProps) => {
+    // One quiet line under the result: the source text, the language pair
+    // and the thinking time. Panels for the full source and the reasoning
+    // open beneath it.
+    'metaBar': {
+        position: 'relative',
+        padding: '0 14px 10px 16px',
+    },
+    'metaRow': {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '6px',
+        minHeight: '22px',
+    },
+    'metaSource': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
         return {
-            'position': 'relative',
-            'display': 'flex',
-            'alignItems': 'flex-start',
-            'gap': '8px',
-            'padding': '7px 14px',
-            'background': isDark ? 'rgba(255, 255, 255, 0.025)' : 'rgba(15, 23, 42, 0.022)',
-            'borderBottom': `1px solid ${isDark ? 'rgba(255,255,255,0.045)' : 'rgba(15,23,42,0.045)'}`,
+            'flex': 1,
+            'minWidth': 0,
+            'padding': '1px 0',
+            'border': 'none',
+            'background': 'transparent',
+            'textAlign': 'left',
+            'fontFamily': 'inherit',
+            'fontSize': '12px',
+            'lineHeight': 1.5,
+            'color': isDark ? 'rgba(148, 163, 184, 0.72)' : 'rgba(100, 116, 139, 0.8)',
+            'overflow': 'hidden',
+            'textOverflow': 'ellipsis',
+            'whiteSpace': 'nowrap',
             'cursor': 'pointer',
-            'transition': 'background 150ms ease',
+            'transition': 'color 150ms ease',
             '&:hover': {
-                background: isDark ? 'rgba(255, 255, 255, 0.042)' : 'rgba(15, 23, 42, 0.038)',
+                color: isDark ? 'rgba(226, 232, 240, 0.9)' : 'rgba(30, 41, 59, 0.9)',
             },
         }
     },
-    'sourceText': (props: IThemedStyleProps) => ({
+    'metaSpacer': {
+        flex: 1,
+    },
+    'metaPanel': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '8px',
+            marginTop: '6px',
+            padding: '6px 10px',
+            maxHeight: '96px',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            borderRadius: '8px',
+            background: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(15, 23, 42, 0.028)',
+            color: isDark ? 'rgba(203, 213, 225, 0.68)' : 'rgba(71, 85, 105, 0.78)',
+            fontSize: '12px',
+            lineHeight: 1.6,
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            userSelect: 'text',
+            animation: '$textFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+        }
+    },
+    'metaPanelText': {
         flex: 1,
         minWidth: 0,
-        fontSize: '12px',
-        lineHeight: 1.5,
-        color: props.themeType === 'dark' ? 'rgba(203, 213, 225, 0.68)' : 'rgba(71, 85, 105, 0.78)',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-        whiteSpace: 'nowrap',
-        transition: 'color 150ms ease',
+    },
+    'thinkPanel': (props: IThemedStyleProps) => ({
+        borderLeft: `2px solid ${
+            props.themeType === 'dark' ? 'rgba(129, 140, 248, 0.35)' : 'rgba(99, 102, 241, 0.28)'
+        }`,
+        borderRadius: '0 8px 8px 0',
     }),
-    'sourceTextExpanded': {
-        whiteSpace: 'pre-wrap',
-        wordBreak: 'break-word',
-        maxHeight: '96px',
-        overflowY: 'auto',
-        overscrollBehavior: 'contain',
+    'thinkChip': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'display': 'inline-flex',
+            'alignItems': 'center',
+            'gap': '4px',
+            'flexShrink': 0,
+            'padding': '1px 6px 1px 5px',
+            'border': 'none',
+            'borderRadius': '6px',
+            'background': 'transparent',
+            'fontFamily': 'inherit',
+            'fontSize': '11px',
+            'fontWeight': 500,
+            'fontVariantNumeric': 'tabular-nums',
+            'lineHeight': 1.5,
+            'color': isDark ? 'rgba(148, 163, 184, 0.75)' : 'rgba(100, 116, 139, 0.8)',
+            'cursor': 'pointer',
+            'whiteSpace': 'nowrap',
+            'transition': 'background 150ms ease, color 150ms ease',
+            '&:hover': {
+                background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.05)',
+                color: isDark ? '#e2e8f0' : '#1e293b',
+            },
+        }
     },
-    'sourceMeta': {
-        display: 'flex',
-        alignItems: 'center',
-        gap: '5px',
-        flexShrink: 0,
-        paddingTop: '1px',
-    },
+    'thinkChipActive': (props: IThemedStyleProps) => ({
+        color: `${props.themeType === 'dark' ? 'rgba(165, 180, 252, 0.9)' : 'rgba(79, 70, 229, 0.85)'} !important`,
+    }),
     'langBadge': (props: IThemedStyleProps) => ({
         fontSize: '10.5px',
         fontWeight: 500,
@@ -374,10 +436,10 @@ const useStyles = createUseStyles({
         return {
             position: 'absolute',
             right: '10px',
-            top: 'calc(100% + 4px)',
+            bottom: 'calc(100% - 6px)',
             zIndex: 30,
             display: 'grid',
-            gridTemplateColumns: 'repeat(3, minmax(52px, auto))',
+            gridTemplateColumns: 'repeat(5, minmax(44px, auto))',
             gap: '2px',
             padding: '5px',
             borderRadius: '11px',
@@ -386,8 +448,8 @@ const useStyles = createUseStyles({
             boxShadow: isDark
                 ? '0 12px 30px -8px rgba(0, 0, 0, 0.7), 0 3px 10px -2px rgba(0, 0, 0, 0.4)'
                 : '0 12px 30px -8px rgba(15, 23, 42, 0.22), 0 3px 10px -2px rgba(15, 23, 42, 0.08)',
-            transformOrigin: 'top right',
-            animation: '$menuIn 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+            transformOrigin: 'bottom right',
+            animation: '$menuUp 160ms cubic-bezier(0.16, 1, 0.3, 1)',
             cursor: 'default',
         }
     },
@@ -472,8 +534,14 @@ const useStyles = createUseStyles({
         }
     },
     'resultArea': (props: IThemedStyleProps) => ({
-        'padding': '14px 16px 15px',
-        'minHeight': '54px',
+        'padding': '14px 16px 10px',
+        'minHeight': '48px',
+        // Text scrolled under the header or down to the meta line fades out
+        // there instead of being cut mid-line. Both fades lie in the padding,
+        // so text that fits is untouched.
+        'maskImage': 'linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 10px), transparent 100%)',
+        'WebkitMaskImage':
+            'linear-gradient(to bottom, transparent 0, #000 12px, #000 calc(100% - 10px), transparent 100%)',
         'maxHeight': '292px',
         'overflowY': 'auto',
         'overscrollBehavior': 'contain',
@@ -1077,6 +1145,53 @@ function ThinkingBlock({
 }
 
 /**
+ * Once the answer has started, the reasoning folds into this chip on the
+ * meta line: "已思考 3.1s" (live while the model still thinks). It toggles
+ * the reasoning panel under that line.
+ */
+function ThinkingChip({
+    startedAt,
+    endedAt,
+    loading,
+    open,
+    onToggle,
+    className,
+    activeClassName,
+}: {
+    startedAt: number
+    endedAt?: number
+    loading: boolean
+    open: boolean
+    onToggle?: () => void
+    className: string
+    activeClassName: string
+}) {
+    const active = endedAt === undefined && loading
+    const [now, setNow] = useState(() => Date.now())
+    useEffect(() => {
+        if (!active) return
+        const timer = window.setInterval(() => setNow(Date.now()), 100)
+        return () => window.clearInterval(timer)
+    }, [active])
+    const seconds = Math.max(0, ((endedAt ?? now) - startedAt) / 1000).toFixed(1)
+    return (
+        <button
+            type='button'
+            className={`${className} ${active ? activeClassName : ''}`}
+            onClick={onToggle}
+            disabled={!onToggle}
+            aria-expanded={onToggle ? open : undefined}
+            title={onToggle ? (open ? '收起思考过程' : '查看思考过程') : undefined}
+        >
+            <svg width='10' height='10' viewBox='0 0 24 24' fill='currentColor' aria-hidden='true'>
+                <path d='M12 2.5l2.3 6.6 6.7 2.4-6.7 2.4L12 20.5l-2.3-6.6L3 11.5l6.7-2.4z' />
+            </svg>
+            <span>{active ? `思考中 ${seconds}s` : `已思考 ${seconds}s`}</span>
+        </button>
+    )
+}
+
+/**
  * Where Rust placed the popup relative to the selection, in physical pixels
  * (payload of `inline-lookup-shown`). The popup keeps that edge anchored as
  * its content grows, until the user moves it.
@@ -1234,6 +1349,7 @@ export function InlineLookup({
         ready: false,
     })
     const [sourceExpanded, setSourceExpanded] = useState(false)
+    const [reasoningOpen, setReasoningOpen] = useState(false)
     const [copied, setCopied] = useState(false)
     const [retryingSpin, setRetryingSpin] = useState(false)
     const [langMenuOpen, setLangMenuOpen] = useState(false)
@@ -1245,9 +1361,10 @@ export function InlineLookup({
     // Reset transient UI states on new selection popup
     useEffect(() => {
         setSourceExpanded(false)
+        setReasoningOpen(false)
         setCopied(false)
         setLangMenuOpen(false)
-    }, [enterTick, refreshTick, originalText])
+    }, [enterTick, refreshTick, originalText, actionMode])
 
     useEffect(() => {
         setErrorDetailsOpen(false)
@@ -1717,6 +1834,11 @@ export function InlineLookup({
     const showLangMenuButton = Boolean(onSetTargetLang) && activeMode !== 'polishing' && Boolean(targetLang)
     const showSkeleton = isLoading && !translatedText && !hasThinking
     const showError = !isLoading && Boolean(errorMessage) && !translatedText
+    // The reasoning streams at the top until the answer starts, then folds
+    // into the meta line's chip.
+    const thinkingLive = hasThinking && !translatedText && !showError && longTextChars === undefined
+    // A dictionary entry starts with the word itself.
+    const showSourceInMeta = Boolean(trimmedSource) && !isWordMode
 
     const renderLongText = (chars: number) => (
         <div className={styles.noticeBox}>
@@ -1942,99 +2064,6 @@ export function InlineLookup({
                         </div>
                     </div>
 
-                    {/* Collapsible Original Text Preview Strip */}
-                    {trimmedSource && (
-                        <div
-                            data-reveal=''
-                            className={styles.sourceStrip}
-                            onClick={() => setSourceExpanded((prev) => !prev)}
-                            title={sourceExpanded ? '点击收起原文' : '点击展开查看完整原文'}
-                        >
-                            <div className={`${styles.sourceText} ${sourceExpanded ? styles.sourceTextExpanded : ''}`}>
-                                {trimmedSource}
-                            </div>
-                            <div className={styles.sourceMeta} onClick={(e) => e.stopPropagation()}>
-                                {langPairText &&
-                                    (showLangMenuButton ? (
-                                        <button
-                                            type='button'
-                                            data-lang-menu
-                                            className={`${styles.langBadge} ${styles.langBadgeBtn} ${
-                                                langMenuOpen ? styles.langBadgeOpen : ''
-                                            }`}
-                                            onClick={() => setLangMenuOpen((v) => !v)}
-                                            title='切换目标语言'
-                                            aria-haspopup='menu'
-                                            aria-expanded={langMenuOpen}
-                                        >
-                                            <span>{langPairText}</span>
-                                            <svg
-                                                width='9'
-                                                height='9'
-                                                viewBox='0 0 24 24'
-                                                fill='none'
-                                                stroke='currentColor'
-                                                strokeWidth='2.8'
-                                                strokeLinecap='round'
-                                                strokeLinejoin='round'
-                                            >
-                                                <polyline points='6 9 12 15 18 9' />
-                                            </svg>
-                                        </button>
-                                    ) : (
-                                        <span className={styles.langBadge}>{langPairText}</span>
-                                    ))}
-                                {sourceLang && (
-                                    <span
-                                        style={{
-                                            display: 'inline-flex',
-                                            alignItems: 'center',
-                                            opacity: 0.72,
-                                            cursor: 'pointer',
-                                        }}
-                                        title='朗读原文'
-                                    >
-                                        <SpeakerIcon
-                                            key={speakerKey}
-                                            size={13}
-                                            lang={sourceLang}
-                                            text={trimmedSource}
-                                            provider={settings.tts?.provider}
-                                            voice={settings.tts?.voices?.find((v) => v.lang === sourceLang)?.voice}
-                                            rate={settings.tts?.rate}
-                                            volume={settings.tts?.volume}
-                                        />
-                                    </span>
-                                )}
-                            </div>
-                            {langMenuOpen && showLangMenuButton && (
-                                <div
-                                    className={styles.langMenu}
-                                    data-lang-menu
-                                    role='menu'
-                                    onClick={(e) => e.stopPropagation()}
-                                >
-                                    {QUICK_TARGET_LANGS.map((lang) => (
-                                        <button
-                                            key={lang}
-                                            type='button'
-                                            role='menuitem'
-                                            className={`${styles.langOption} ${
-                                                lang === targetLang ? styles.langOptionActive : ''
-                                            }`}
-                                            onClick={() => {
-                                                setLangMenuOpen(false)
-                                                onSetTargetLang?.(lang)
-                                            }}
-                                        >
-                                            {shortLangLabel(lang)}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
-                        </div>
-                    )}
-
                     {/* Hero Result Canvas */}
                     <div
                         data-reveal=''
@@ -2044,7 +2073,7 @@ export function InlineLookup({
                         onScroll={handleResultScroll}
                         style={{ fontSize: settings.fontSize ? Math.min(18, Math.max(13, settings.fontSize)) : 14.5 }}
                     >
-                        {hasThinking && thinkingStartedAt !== undefined && (
+                        {thinkingLive && thinkingStartedAt !== undefined && (
                             <ThinkingBlock
                                 key={`${enterTick}|${trimmedSource}|${activeMode}|${thinkingStartedAt}`}
                                 reasoning={reasoning}
@@ -2091,6 +2120,110 @@ export function InlineLookup({
                             </div>
                         )}
                     </div>
+
+                    {/* Meta line: source · language pair · thinking time */}
+                    {(showSourceInMeta || langPairText || (hasThinking && !thinkingLive)) && (
+                        <div data-reveal='' className={styles.metaBar}>
+                            <div className={styles.metaRow}>
+                                {showSourceInMeta ? (
+                                    <button
+                                        type='button'
+                                        className={styles.metaSource}
+                                        onClick={() => setSourceExpanded((prev) => !prev)}
+                                        title={sourceExpanded ? '收起原文' : '查看完整原文'}
+                                        aria-expanded={sourceExpanded}
+                                    >
+                                        {trimmedSource}
+                                    </button>
+                                ) : (
+                                    <span className={styles.metaSpacer} />
+                                )}
+                                {langPairText &&
+                                    (showLangMenuButton ? (
+                                        <button
+                                            type='button'
+                                            data-lang-menu
+                                            className={`${styles.langBadge} ${styles.langBadgeBtn} ${
+                                                langMenuOpen ? styles.langBadgeOpen : ''
+                                            }`}
+                                            onClick={() => setLangMenuOpen((v) => !v)}
+                                            title='切换目标语言'
+                                            aria-haspopup='menu'
+                                            aria-expanded={langMenuOpen}
+                                        >
+                                            <span>{langPairText}</span>
+                                            <svg
+                                                width='9'
+                                                height='9'
+                                                viewBox='0 0 24 24'
+                                                fill='none'
+                                                stroke='currentColor'
+                                                strokeWidth='2.8'
+                                                strokeLinecap='round'
+                                                strokeLinejoin='round'
+                                            >
+                                                <polyline points='6 9 12 15 18 9' />
+                                            </svg>
+                                        </button>
+                                    ) : (
+                                        <span className={styles.langBadge}>{langPairText}</span>
+                                    ))}
+                                {hasThinking && !thinkingLive && thinkingStartedAt !== undefined && (
+                                    <ThinkingChip
+                                        startedAt={thinkingStartedAt}
+                                        endedAt={thinkingEndedAt}
+                                        loading={isLoading}
+                                        open={reasoningOpen}
+                                        onToggle={reasoning.trim() ? () => setReasoningOpen((v) => !v) : undefined}
+                                        className={styles.thinkChip}
+                                        activeClassName={styles.thinkChipActive}
+                                    />
+                                )}
+                            </div>
+                            {langMenuOpen && showLangMenuButton && (
+                                <div className={styles.langMenu} data-lang-menu role='menu'>
+                                    {QUICK_TARGET_LANGS.map((lang) => (
+                                        <button
+                                            key={lang}
+                                            type='button'
+                                            role='menuitem'
+                                            className={`${styles.langOption} ${
+                                                lang === targetLang ? styles.langOptionActive : ''
+                                            }`}
+                                            onClick={() => {
+                                                setLangMenuOpen(false)
+                                                onSetTargetLang?.(lang)
+                                            }}
+                                        >
+                                            {shortLangLabel(lang)}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                            {sourceExpanded && showSourceInMeta && (
+                                <div className={styles.metaPanel}>
+                                    <div className={styles.metaPanelText}>{trimmedSource}</div>
+                                    {sourceLang && (
+                                        <span title='朗读原文' style={{ display: 'inline-flex', opacity: 0.72 }}>
+                                            <SpeakerIcon
+                                                key={speakerKey}
+                                                size={13}
+                                                lang={sourceLang}
+                                                text={trimmedSource}
+                                                provider={settings.tts?.provider}
+                                                voice={settings.tts?.voices?.find((v) => v.lang === sourceLang)?.voice}
+                                                rate={settings.tts?.rate}
+                                                volume={settings.tts?.volume}
+                                            />
+                                        </span>
+                                    )}
+                                </div>
+                            )}
+                            {reasoningOpen && reasoning.trim() && (
+                                <div className={`${styles.metaPanel} ${styles.thinkPanel}`}>{reasoning.trim()}</div>
+                            )}
+                        </div>
+                    )}
 
                     {/* Refined Footer Utility Bar + Expand Full App Pill */}
                     <div data-reveal='' className={styles.footer}>

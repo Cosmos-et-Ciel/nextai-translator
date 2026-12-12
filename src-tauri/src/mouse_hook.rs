@@ -7,7 +7,7 @@
 //! mouse event system-wide, and past `LowLevelHooksTimeout` Windows silently
 //! removes the hook.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ enum HookEvent {
     Release(i32, i32, Instant),
     Move(i32, i32),
     Scroll,
+    /// A right or middle press: a context menu or a paste is on its way.
+    OtherPress,
 }
 
 #[derive(Clone, Copy)]
@@ -32,14 +34,17 @@ struct Orb {
     top: i32,
     size: i32,
     scale: f64,
-    /// Vertical span of the selection the orb belongs to: the popup keeps
-    /// clear of it.
+    /// The selection the orb belongs to: its vertical span keeps the popup
+    /// clear of it, and the cursor can roam over all of it.
+    sel_left: i32,
+    sel_right: i32,
     sel_top: i32,
     sel_bottom: i32,
     /// The selection's control accepts input.
     editable: bool,
-    shown_at: Instant,
-    shown_tick: u32,
+    /// When the cursor last moved near the orb (or the orb appeared): the
+    /// idle timeout counts from here.
+    active_at: Instant,
     foreground: isize,
     epoch: u64,
 }
@@ -59,6 +64,16 @@ impl Orb {
         let (cx, cy) = self.center();
         ((x as f64 - cx as f64).powi(2) + (y as f64 - cy as f64).powi(2)).sqrt()
     }
+
+    /// How far (x, y) is from both the orb and its selection: re-reading
+    /// the selection or heading for the orb never counts as leaving.
+    fn distance_from_zone(&self, x: i32, y: i32) -> f64 {
+        let dx = (self.sel_left - x).max(x - self.sel_right).max(0) as f64;
+        let dy = (self.sel_top - y).max(y - self.sel_bottom).max(0) as f64;
+        (dx * dx + dy * dy)
+            .sqrt()
+            .min(self.distance_from_center(x, y))
+    }
 }
 
 struct Press {
@@ -73,9 +88,6 @@ struct Press {
 /// Mouse moves and wheel events are forwarded to the worker only while the
 /// orb is up; the rest of the time the hook procedure ignores them.
 static ORB_VISIBLE: AtomicBool = AtomicBool::new(false);
-/// `GetTickCount` of the latest mouse event. Input newer than this that
-/// `GetLastInputInfo` reports came from the keyboard.
-static LAST_MOUSE_TICK: AtomicU32 = AtomicU32::new(0);
 /// Bumped by every press: a selection read still pending for an older
 /// gesture is dropped, so a triple click reads only once.
 static GESTURE: AtomicU64 = AtomicU64::new(0);
@@ -98,8 +110,17 @@ const ORB_LOGICAL_SIZE: f64 = 36.0;
 /// enough to clear the I-beam and the text line under it.
 const ORB_SIDE_OFFSET: f64 = 8.0;
 const ORB_LINE_OFFSET: f64 = 10.0;
-const ORB_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
-const ORB_LEAVE_DISTANCE: f64 = 120.0;
+/// The orb fades once the cursor has not come near it for this long.
+const ORB_IDLE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Logical distance from the orb's centre within which cursor movement
+/// counts as heading for it, restarting the idle timeout.
+const ORB_NEAR_DISTANCE: f64 = 64.0;
+/// Logical distance from the orb and its selection past which the cursor
+/// has moved on.
+const ORB_LEAVE_DISTANCE: f64 = 160.0;
+/// How often the worker checks the idle timeout, the foreground window and
+/// the keyboard while the orb is up.
+const ORB_HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(40);
 const ORB_FADE: Duration = Duration::from_millis(150);
 /// The orb opening into the popup (the page's `discBloom`).
 const ORB_BLOOM: Duration = Duration::from_millis(260);
@@ -133,7 +154,6 @@ pub fn bind_mouse_hook() {
 
 /// Runs inside the low-level hook procedure: no locks, no window calls.
 fn on_hook_event(tx: &Sender<HookEvent>, event: &MouseEvent) {
-    LAST_MOUSE_TICK.store(platform::tick_count(), Ordering::Relaxed);
     match event {
         MouseEvent::Press(MouseButton::Left) => {
             if let Some((x, y)) = platform::cursor_pos() {
@@ -151,6 +171,11 @@ fn on_hook_event(tx: &Sender<HookEvent>, event: &MouseEvent) {
         MouseEvent::Scroll(_) if ORB_VISIBLE.load(Ordering::Relaxed) => {
             let _ = tx.send(HookEvent::Scroll);
         }
+        MouseEvent::Press(MouseButton::Right | MouseButton::Middle)
+            if ORB_VISIBLE.load(Ordering::Relaxed) =>
+        {
+            let _ = tx.send(HookEvent::OtherPress);
+        }
         _ => {}
     }
 }
@@ -163,8 +188,9 @@ fn worker(rx: Receiver<HookEvent>) {
     // some editors (Notepad) show an arrow by the third click of a triple
     // click, which still selects text.
     let mut sequence_text_cursor = false;
+    let mut next_housekeeping = Instant::now();
     loop {
-        match rx.recv_timeout(Duration::from_millis(60)) {
+        match rx.recv_timeout(ORB_HOUSEKEEPING_INTERVAL) {
             Ok(HookEvent::Press(x, y, at)) => {
                 GESTURE.fetch_add(1, Ordering::AcqRel);
                 let orb = *ORB.lock();
@@ -202,24 +228,44 @@ fn worker(rx: Receiver<HookEvent>) {
                 }
             }
             Ok(HookEvent::Move(x, y)) => {
-                let orb = *ORB.lock();
-                if let Some(orb) = orb {
-                    if orb.distance_from_center(x, y) > ORB_LEAVE_DISTANCE * orb.scale {
-                        fade_out_orb();
+                let hovered = {
+                    let mut guard = ORB.lock();
+                    let Some(orb) = guard.as_mut() else {
+                        continue;
+                    };
+                    if orb.distance_from_zone(x, y) > ORB_LEAVE_DISTANCE * orb.scale {
+                        None
                     } else {
-                        set_orb_hovered(orb.contains(x, y));
+                        if orb.distance_from_center(x, y) <= ORB_NEAR_DISTANCE * orb.scale {
+                            orb.active_at = Instant::now();
+                        }
+                        Some(orb.contains(x, y))
+                    }
+                };
+                match hovered {
+                    Some(hovered) => set_orb_hovered(hovered),
+                    None => {
+                        debug_println!("[orb] cursor moved away");
+                        fade_out_orb();
                     }
                 }
             }
-            Ok(HookEvent::Scroll) => {
+            Ok(HookEvent::Scroll | HookEvent::OtherPress) => {
                 if ORB.lock().is_some() {
+                    debug_println!("[orb] scroll or other button");
                     fade_out_orb();
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        orb_housekeeping();
+        // Mouse moves arrive up to a thousand times a second: the checks
+        // that poll the system run at their own pace.
+        let now = Instant::now();
+        if now >= next_housekeeping {
+            next_housekeeping = now + ORB_HOUSEKEEPING_INTERVAL;
+            orb_housekeeping();
+        }
     }
 }
 
@@ -383,6 +429,11 @@ fn show_orb(press: (i32, i32), release: (i32, i32), multi_click: bool, editable:
     } else {
         (press.1.min(y) - line, press.1.max(y) + line)
     };
+    let (sel_left, sel_right) = if multi_click {
+        (x - line, x + line)
+    } else {
+        (press.0.min(x), press.0.max(x))
+    };
     let epoch = ORB_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
     let size = (ORB_LOGICAL_SIZE * scale).round() as i32;
     let orb = Orb {
@@ -390,14 +441,18 @@ fn show_orb(press: (i32, i32), release: (i32, i32), multi_click: bool, editable:
         top,
         size,
         scale,
+        sel_left,
+        sel_right,
         sel_top,
         sel_bottom,
         editable,
-        shown_at: Instant::now(),
-        shown_tick: platform::tick_count(),
+        active_at: Instant::now(),
         foreground: platform::foreground_window(),
         epoch,
     };
+    // Keys still down now (a Shift that extended the selection) are not
+    // typing until they are let go.
+    platform::start_key_watch();
     *ORB.lock() = Some(orb);
     ORB_HOVERED.store(false, Ordering::Release);
     ORB_VISIBLE.store(true, Ordering::Release);
@@ -522,18 +577,26 @@ fn orb_housekeeping() {
     let hovered = platform::cursor_pos()
         .map(|(x, y)| orb.contains(x, y))
         .unwrap_or(false);
-    if orb.shown_at.elapsed() >= ORB_IDLE_TIMEOUT && !hovered {
+    if orb.active_at.elapsed() >= ORB_IDLE_TIMEOUT && !hovered {
         debug_println!("[orb] idle timeout");
         fade_out_orb();
         return;
     }
+    // No window is in front for a moment while activation passes between
+    // windows: that is not another app taking over.
     let foreground = platform::foreground_window();
-    if foreground != orb.foreground && !platform::window_is_own(foreground) {
-        debug_println!("[orb] foreground changed");
-        fade_out_orb();
-        return;
+    if foreground != 0 && foreground != orb.foreground && !platform::window_is_own(foreground) {
+        if orb.foreground == 0 {
+            if let Some(current) = ORB.lock().as_mut().filter(|o| o.epoch == orb.epoch) {
+                current.foreground = foreground;
+            }
+        } else {
+            debug_println!("[orb] foreground changed");
+            fade_out_orb();
+            return;
+        }
     }
-    if platform::keyboard_used_since(orb.shown_tick, LAST_MOUSE_TICK.load(Ordering::Relaxed)) {
+    if platform::key_pressed_since_watch() {
         debug_println!("[orb] typing");
         fade_out_orb();
     }
@@ -546,11 +609,8 @@ mod platform {
     use ::windows::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
-    use ::windows::Win32::System::SystemInformation::GetTickCount;
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-    use ::windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetDoubleClickTime, GetLastInputInfo, LASTINPUTINFO,
-    };
+    use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime};
     use ::windows::Win32::UI::Shell::{
         SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
@@ -563,10 +623,6 @@ mod platform {
     use once_cell::sync::OnceCell;
 
     const HTTRANSPARENT: isize = -1;
-
-    pub fn tick_count() -> u32 {
-        unsafe { GetTickCount() }
-    }
 
     pub fn cursor_pos() -> Option<(i32, i32)> {
         let mut point = POINT::default();
@@ -764,32 +820,47 @@ mod platform {
 
     /// Whether input arrived after `since_tick` that was not a mouse event,
     /// i.e. the user typed.
-    pub fn keyboard_used_since(since_tick: u32, last_mouse_tick: u32) -> bool {
-        let mut info = LASTINPUTINFO {
-            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-            dwTime: 0,
-        };
-        if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
-            return false;
+    /// Keys that were down when the watch started.
+    static HELD_KEYS: parking_lot::Mutex<[bool; 256]> = parking_lot::Mutex::new([false; 256]);
+
+    /// Keyboard keys, without the mouse buttons (0x01-0x06) and F13-F24,
+    /// which keep-awake tools press in the background.
+    fn watched_keys() -> impl Iterator<Item = usize> {
+        (0x08..=0xFE).filter(|vk| !(0x7C..=0x87).contains(vk))
+    }
+
+    /// Starts watching the keyboard for `key_pressed_since_watch`: remembers
+    /// the keys down now and clears every "pressed since" bit.
+    pub fn start_key_watch() {
+        let mut held = HELD_KEYS.lock();
+        for vk in watched_keys() {
+            let state = unsafe { GetAsyncKeyState(vk as i32) } as u16;
+            held[vk] = state & 0x8000 != 0;
         }
-        let after = |a: u32, b: u32| (a.wrapping_sub(b) as i32) > 0;
-        after(info.dwTime, since_tick.wrapping_add(50))
-            && after(info.dwTime, last_mouse_tick.wrapping_add(40))
+    }
+
+    /// A key went down since `start_key_watch`, other than one already held
+    /// then. Unlike `GetLastInputInfo`, this sees only the keyboard: a
+    /// finger resting on a touchpad, a pen or a hook-less mouse report are
+    /// not typing.
+    pub fn key_pressed_since_watch() -> bool {
+        let mut held = HELD_KEYS.lock();
+        let mut pressed = false;
+        for vk in watched_keys() {
+            let state = unsafe { GetAsyncKeyState(vk as i32) } as u16;
+            let down = state & 0x8000 != 0;
+            if held[vk] {
+                held[vk] = down;
+            } else if down || state & 1 != 0 {
+                pressed = true;
+            }
+        }
+        pressed
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use std::time::Instant;
-
-    use once_cell::sync::Lazy;
-
-    static START: Lazy<Instant> = Lazy::new(Instant::now);
-
-    pub fn tick_count() -> u32 {
-        START.elapsed().as_millis() as u32
-    }
-
     pub fn cursor_pos() -> Option<(i32, i32)> {
         crate::windows::get_mouse_location().ok()
     }
@@ -832,14 +903,17 @@ mod platform {
 
     pub fn restore_foreground(_hwnd: isize) {}
 
-    pub fn keyboard_used_since(_since_tick: u32, _last_mouse_tick: u32) -> bool {
+    pub fn start_key_watch() {}
+
+    pub fn key_pressed_since_watch() -> bool {
         false
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_blocked_app, orb_origin};
+    use super::{is_blocked_app, orb_origin, Orb};
+    use std::time::Instant;
 
     #[test]
     fn blocked_apps_match_by_file_name() {
@@ -907,5 +981,30 @@ mod tests {
             orb_origin((400, 300), (100, 20), false, 1.0, WORK),
             (56, 30)
         );
+    }
+
+    #[test]
+    fn roaming_over_the_selection_is_not_leaving_the_orb() {
+        let orb = Orb {
+            left: 500,
+            top: 210,
+            size: 36,
+            scale: 1.0,
+            sel_left: 100,
+            sel_right: 492,
+            sel_top: 186,
+            sel_bottom: 214,
+            editable: false,
+            active_at: Instant::now(),
+            foreground: 0,
+            epoch: 1,
+        };
+        // Back over the selected text, and on the orb itself.
+        assert_eq!(orb.distance_from_zone(120, 200), 0.0);
+        assert_eq!(orb.distance_from_zone(518, 228), 0.0);
+        // Below the end of the line: measured from the nearer of the two.
+        assert_eq!(orb.distance_from_zone(518, 328), 100.0);
+        // Well below the text: moved on.
+        assert!(orb.distance_from_zone(120, 400) > 160.0);
     }
 }
