@@ -32,6 +32,8 @@ interface BaseTranslateQuery {
     mode?: Exclude<TranslateMode, 'big-bang'>
     action: Action
     onMessage: (message: { content: string; role: string; isWordMode: boolean; isFullText?: boolean }) => Promise<void>
+    /** Streamed reasoning ("thinking") text, for models that expose it. */
+    onReasoning?: (content: string) => void
     onError: (error: string) => void
     onFinish: (reason: string) => void
     onStatusCode?: (statusCode: number) => void
@@ -448,6 +450,9 @@ If you understand, say "yes", and then we will begin.`
         thinkingBudget,
         onMessage: async (message) => {
             await query.onMessage({ ...message, isWordMode })
+        },
+        onReasoning: (content) => {
+            query.onReasoning?.(content)
         },
         onFinished: (reason) => {
             query.onFinish(reason)

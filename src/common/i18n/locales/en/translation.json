@@ -279,5 +279,10 @@
     "Model list": "Model list",
     "Search or enter a model ID": "Search or enter a model ID",
     "Refresh models": "Refresh models",
-    "Use {{model}}": "Use {{model}}"
+    "Use {{model}}": "Use {{model}}",
+    "Close the popup after copying": "Close the popup after copying",
+    "Selection reading": "Selection reading",
+    "Smart": "Smart",
+    "Compatible": "Compatible",
+    "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection."
 }

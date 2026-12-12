@@ -15,6 +15,8 @@ export interface IMessageRequest {
     modelOverride?: string
     thinkingBudget?: number
     onMessage: (message: { content: string; role: string; isFullText?: boolean }) => Promise<void>
+    /** Streamed reasoning ("thinking") text, for models that expose it. */
+    onReasoning?: (content: string) => void
     onError: (error: string) => void
     onFinished: (reason: string) => void
     onStatusCode?: (statusCode: number) => void

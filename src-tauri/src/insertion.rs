@@ -113,15 +113,32 @@ fn parse_hwnd(window_id: &str) -> Result<windows::Win32::Foundation::HWND, Strin
     use std::ffi::c_void;
     use windows::Win32::Foundation::HWND;
 
-    let trimmed = window_id.trim();
-    let hex_str = trimmed
+    let inner = window_id
+        .trim()
         .strip_prefix("HWND(")
         .and_then(|s| s.strip_suffix(')'))
-        .ok_or_else(|| format!("invalid window id format: {}", window_id))?
-        .trim_start_matches("0x");
-    let value = usize::from_str_radix(hex_str, 16)
-        .map_err(|_| format!("failed to parse window id {}", window_id))?;
+        .ok_or_else(|| format!("invalid window id format: {}", window_id))?;
+    // active-win-pos-rs formats the handle with the `windows` crate it
+    // depends on: older versions print it as a decimal integer, newer ones
+    // as a hex pointer.
+    let value = match inner.strip_prefix("0x") {
+        Some(hex) => usize::from_str_radix(hex, 16),
+        None => inner.parse::<isize>().map(|v| v as usize),
+    }
+    .map_err(|_| format!("failed to parse window id {}", window_id))?;
     Ok(HWND(value as *mut c_void))
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::parse_hwnd;
+
+    #[test]
+    fn parses_decimal_and_hex_window_ids() {
+        assert_eq!(parse_hwnd("HWND(66362)").unwrap().0 as usize, 66362);
+        assert_eq!(parse_hwnd("HWND(0x1033a)").unwrap().0 as usize, 0x1033a);
+        assert!(parse_hwnd("66362").is_err());
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -252,6 +269,69 @@ pub async fn insert_translation_into_previous_input(text: String) -> Result<(), 
     replace_input_with_text(&text)?;
     debug_println!("[insertion] inserted translation ({} chars)", text.len());
     Ok(())
+}
+
+/// Replaces the selection the inline popup was opened for with `text`: the
+/// popup goes away, the source app gets its focus back (its selection is
+/// still there), and the text is pasted - the user's clipboard is put back
+/// right after, and the pasted text stays out of clipboard history.
+#[tauri::command]
+#[specta::specta]
+pub async fn replace_source_text(text: String) -> Result<(), String> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    crate::windows::close_inline_lookup_window();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        // The popup is going away and Windows is still handing the focus
+        // on: give it a moment, and accept the source window already being
+        // in front.
+        thread::sleep(Duration::from_millis(60));
+        refocus_source_window()?;
+        thread::sleep(Duration::from_millis(120));
+        crate::selection::paste_text(&text)?;
+        debug_println!("[insertion] replaced the selection ({} chars)", text.len());
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Err(ref e) = result {
+        eprintln!("[insertion] replace failed: {}", e);
+    }
+    result
+}
+
+/// Brings the window the lookup's text came from back to the front,
+/// retrying briefly; fine when it is in front already.
+fn refocus_source_window() -> Result<(), String> {
+    let Some(target) = PREVIOUS_ACTIVE_WINDOW.lock().clone() else {
+        return Err("no previous window recorded".to_string());
+    };
+    let mut last_error = String::new();
+    for _ in 0..4 {
+        match focus_window(&target) {
+            Ok(()) => return Ok(()),
+            Err(e) => last_error = e,
+        }
+        if is_foreground(&target) {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+    Err(last_error)
+}
+
+#[cfg(target_os = "windows")]
+fn is_foreground(window: &ActiveWindow) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    parse_hwnd(&window.window_id)
+        .map(|hwnd| unsafe { GetForegroundWindow() } == hwnd)
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn is_foreground(_window: &ActiveWindow) -> bool {
+    false
 }
 
 #[tauri::command]

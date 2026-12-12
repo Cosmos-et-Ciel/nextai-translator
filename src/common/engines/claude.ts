@@ -109,6 +109,9 @@ export class Claude extends AbstractEngine {
                 if (type === 'content_block_delta') {
                     const { delta } = resp
                     if (delta.type === 'thinking_delta') {
+                        if (typeof delta.thinking === 'string' && delta.thinking) {
+                            req.onReasoning?.(delta.thinking)
+                        }
                         return
                     }
                     const { text } = delta

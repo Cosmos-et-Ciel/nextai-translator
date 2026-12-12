@@ -108,6 +108,31 @@ export const commands = {
     async showInlineLookupWindowCommand(): Promise<void> {
         await TAURI_INVOKE('show_inline_lookup_window_command')
     },
+    /**
+     * The popup's latest show as JSON, empty when it is hidden.
+     */
+    async getInlineLookupShown(): Promise<string> {
+        return await TAURI_INVOKE('get_inline_lookup_shown')
+    },
+    /**
+     * Opens the full translator where the popup is, remembering the popup's
+     * place for the way back.
+     */
+    async expandInlineLookup(): Promise<void> {
+        await TAURI_INVOKE('expand_inline_lookup')
+    },
+    /**
+     * Pastes `text` over the selection in the app it came from, then puts the
+     * user's clipboard back.
+     */
+    async replaceSourceText(text: string): Promise<Result<null, string>> {
+        try {
+            return { status: 'ok', data: await TAURI_INVOKE('replace_source_text', { text }) }
+        } catch (e) {
+            if (e instanceof Error) throw e
+            else return { status: 'error', error: e as any }
+        }
+    },
     async showQuickTranslatorWindowCommand(): Promise<void> {
         await TAURI_INVOKE('show_quick_translator_window_command')
     },

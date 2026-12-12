@@ -6,9 +6,11 @@ import { IThemedStyleProps } from '../types'
 import { useTheme } from '../hooks/useTheme'
 import { useSettings } from '../hooks/useSettings'
 import { useTranslation } from 'react-i18next'
-import { isDesktopApp } from '../utils'
+import { isDesktopApp, setSettings as persistSettings } from '../utils'
 import { getLangConfig, LangCode } from '../lang'
 import { parseResultParagraphs, type ResultLine } from './inlineResultFormat'
+import { classifyInlineError } from './inlineErrors'
+import { fitPopupHeight, isScrolledToBottom } from './inlineFit'
 
 export interface MinimalModeItem {
     mode: string
@@ -22,6 +24,9 @@ const MINIMAL_MODES: MinimalModeItem[] = [
     { mode: 'summarize', label: '总结', loadingLabel: '正在总结…' },
     { mode: 'analyze', label: '解释', loadingLabel: '正在解析…' },
 ]
+
+/** Target languages offered by the language badge. */
+const QUICK_TARGET_LANGS: LangCode[] = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'ru']
 
 function shortLangLabel(code?: LangCode): string {
     if (!code) return ''
@@ -87,15 +92,32 @@ const useStyles = createUseStyles({
         '0%': { transform: 'rotate(0deg)' },
         '100%': { transform: 'rotate(360deg)' },
     },
+    '@keyframes auroraOnce': {
+        '0%': { backgroundPosition: '0% 50%', opacity: 0 },
+        '18%': { opacity: 1 },
+        '80%': { opacity: 1 },
+        '100%': { backgroundPosition: '200% 50%', opacity: 0 },
+    },
+    '@keyframes menuIn': {
+        '0%': { opacity: 0, transform: 'translateY(-4px) scale(0.97)' },
+        '100%': { opacity: 1, transform: 'translateY(0) scale(1)' },
+    },
     '@keyframes popCheck': {
         '0%': { opacity: 0, transform: 'scale(0.6)' },
         '65%': { opacity: 1, transform: 'scale(1.15)' },
         '100%': { opacity: 1, transform: 'scale(1)' },
     },
+    'viewport': {
+        display: 'flex',
+        flexDirection: 'column',
+        height: '100vh',
+        background: 'transparent',
+    },
     'frame': {
         boxSizing: 'border-box',
         padding: '12px',
         width: '100%',
+        flexShrink: 0,
         background: 'transparent',
     },
     'card': (props: IThemedStyleProps) => {
@@ -141,6 +163,18 @@ const useStyles = createUseStyles({
         pointerEvents: 'none',
         zIndex: 5,
     },
+    'auroraSweep': {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        height: '2px',
+        background: 'linear-gradient(90deg, rgba(99,102,241,0), #6366f1, #a855f7, #06b6d4, rgba(99,102,241,0))',
+        backgroundSize: '200% 100%',
+        animation: '$auroraOnce 900ms cubic-bezier(0.4, 0, 0.2, 1) forwards',
+        pointerEvents: 'none',
+        zIndex: 6,
+    },
     'header': (props: IThemedStyleProps) => ({
         display: 'flex',
         alignItems: 'center',
@@ -152,6 +186,11 @@ const useStyles = createUseStyles({
         userSelect: 'none',
         borderBottom: `1px solid ${props.themeType === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.055)'}`,
     }),
+    'headerSpacer': {
+        flex: 1,
+        height: '26px',
+        minWidth: '12px',
+    },
     'modeTrack': (props: IThemedStyleProps) => ({
         position: 'relative',
         display: 'inline-flex',
@@ -248,6 +287,7 @@ const useStyles = createUseStyles({
     'sourceStrip': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
         return {
+            'position': 'relative',
             'display': 'flex',
             'alignItems': 'flex-start',
             'gap': '8px',
@@ -277,6 +317,7 @@ const useStyles = createUseStyles({
         wordBreak: 'break-word',
         maxHeight: '96px',
         overflowY: 'auto',
+        overscrollBehavior: 'contain',
     },
     'sourceMeta': {
         display: 'flex',
@@ -295,11 +336,140 @@ const useStyles = createUseStyles({
         color: props.themeType === 'dark' ? 'rgba(203, 213, 225, 0.72)' : 'rgba(71, 85, 105, 0.78)',
         whiteSpace: 'nowrap',
     }),
+    'langBadgeBtn': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'display': 'inline-flex',
+            'alignItems': 'center',
+            'gap': '3px',
+            'border': 'none',
+            'cursor': 'pointer',
+            'fontFamily': 'inherit',
+            'lineHeight': 1.5,
+            'transition': 'background 150ms ease, color 150ms ease',
+            '&:hover': {
+                background: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.09)',
+                color: isDark ? '#f8fafc' : '#0f172a',
+            },
+            '& svg': {
+                opacity: 0.7,
+                transition: 'transform 180ms cubic-bezier(0.16, 1, 0.3, 1)',
+            },
+        }
+    },
+    'langBadgeOpen': {
+        '& svg': {
+            transform: 'rotate(180deg)',
+        },
+    },
+    'langMenu': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            position: 'absolute',
+            right: '10px',
+            top: 'calc(100% + 4px)',
+            zIndex: 30,
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, minmax(52px, auto))',
+            gap: '2px',
+            padding: '5px',
+            borderRadius: '11px',
+            background: isDark ? 'rgba(30, 31, 40, 0.98)' : 'rgba(255, 255, 255, 0.99)',
+            border: isDark ? '1px solid rgba(255, 255, 255, 0.10)' : '1px solid rgba(15, 23, 42, 0.09)',
+            boxShadow: isDark
+                ? '0 12px 30px -8px rgba(0, 0, 0, 0.7), 0 3px 10px -2px rgba(0, 0, 0, 0.4)'
+                : '0 12px 30px -8px rgba(15, 23, 42, 0.22), 0 3px 10px -2px rgba(15, 23, 42, 0.08)',
+            transformOrigin: 'top right',
+            animation: '$menuIn 160ms cubic-bezier(0.16, 1, 0.3, 1)',
+            cursor: 'default',
+        }
+    },
+    'langOption': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'border': 'none',
+            'background': 'transparent',
+            'padding': '5px 9px',
+            'borderRadius': '7px',
+            'fontSize': '12px',
+            'fontFamily': 'inherit',
+            'color': isDark ? 'rgba(226, 232, 240, 0.82)' : 'rgba(30, 41, 59, 0.82)',
+            'cursor': 'pointer',
+            'whiteSpace': 'nowrap',
+            'transition': 'background 140ms ease, color 140ms ease',
+            '&:hover': {
+                background: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(15, 23, 42, 0.055)',
+                color: isDark ? '#f8fafc' : '#0f172a',
+            },
+        }
+    },
+    'langOptionActive': (props: IThemedStyleProps) => ({
+        fontWeight: 600,
+        color: `${props.themeType === 'dark' ? '#a5b4fc' : '#4f46e5'} !important`,
+        background: `${
+            props.themeType === 'dark' ? 'rgba(99, 102, 241, 0.18)' : 'rgba(99, 102, 241, 0.09)'
+        } !important`,
+    }),
+    'thinkBlock': {
+        marginBottom: '10px',
+    },
+    'thinkRow': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'display': 'inline-flex',
+            'alignItems': 'center',
+            'gap': '6px',
+            'padding': '2px 7px 2px 4px',
+            'marginLeft': '-4px',
+            'border': 'none',
+            'borderRadius': '7px',
+            'background': 'transparent',
+            'fontFamily': 'inherit',
+            'fontSize': '12px',
+            'fontWeight': 500,
+            'fontVariantNumeric': 'tabular-nums',
+            'color': isDark ? 'rgba(165, 180, 252, 0.85)' : 'rgba(79, 70, 229, 0.82)',
+            'cursor': 'pointer',
+            'transition': 'background 150ms ease',
+            '&:hover': {
+                background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.045)',
+            },
+        }
+    },
+    'thinkRowDone': (props: IThemedStyleProps) => ({
+        color: `${props.themeType === 'dark' ? 'rgba(148, 163, 184, 0.75)' : 'rgba(100, 116, 139, 0.8)'} !important`,
+    }),
+    'thinkChevron': {
+        transition: 'transform 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+    },
+    'thinkChevronOpen': {
+        transform: 'rotate(90deg)',
+    },
+    'thinkDrawer': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            marginTop: '6px',
+            padding: '6px 10px',
+            maxHeight: '96px',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            borderLeft: `2px solid ${isDark ? 'rgba(129, 140, 248, 0.35)' : 'rgba(99, 102, 241, 0.28)'}`,
+            borderRadius: '0 8px 8px 0',
+            background: isDark ? 'rgba(255, 255, 255, 0.025)' : 'rgba(15, 23, 42, 0.022)',
+            color: isDark ? 'rgba(203, 213, 225, 0.6)' : 'rgba(71, 85, 105, 0.68)',
+            fontSize: '12px',
+            lineHeight: 1.6,
+            whiteSpace: 'pre-wrap',
+            overflowWrap: 'anywhere',
+            animation: '$textFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1)',
+        }
+    },
     'resultArea': (props: IThemedStyleProps) => ({
         'padding': '14px 16px 15px',
         'minHeight': '54px',
         'maxHeight': '292px',
         'overflowY': 'auto',
+        'overscrollBehavior': 'contain',
         'color': props.themeType === 'dark' ? 'rgba(241, 245, 249, 0.94)' : 'rgba(15, 23, 42, 0.92)',
         'fontSize': '14.5px',
         'lineHeight': '1.72',
@@ -501,11 +671,53 @@ const useStyles = createUseStyles({
             wordBreak: 'break-word',
         }
     },
+    'errorTitle': {
+        fontSize: '13px',
+        fontWeight: 600,
+    },
+    'errorHint': {
+        marginTop: '-6px',
+        opacity: 0.85,
+        fontVariantNumeric: 'tabular-nums',
+    },
     'errorActions': {
         display: 'flex',
         alignItems: 'center',
         gap: '8px',
     },
+    'errorPrimary': (props: IThemedStyleProps) => ({
+        background: `${props.themeType === 'dark' ? 'rgba(239, 68, 68, 0.3)' : '#dc2626'} !important`,
+        borderColor: `${props.themeType === 'dark' ? 'rgba(248, 113, 113, 0.45)' : '#dc2626'} !important`,
+        color: '#ffffff !important',
+    }),
+    'errorDetailsToggle': {
+        'marginLeft': 'auto',
+        'border': 'none',
+        'background': 'transparent',
+        'color': 'inherit',
+        'opacity': 0.7,
+        'fontFamily': 'inherit',
+        'fontSize': '11.5px',
+        'cursor': 'pointer',
+        'padding': '2px 4px',
+        '&:hover': {
+            opacity: 1,
+        },
+    },
+    'errorDetails': (props: IThemedStyleProps) => ({
+        maxHeight: '96px',
+        overflowY: 'auto',
+        overscrollBehavior: 'contain',
+        padding: '6px 8px',
+        borderRadius: '7px',
+        background: props.themeType === 'dark' ? 'rgba(0, 0, 0, 0.22)' : 'rgba(255, 255, 255, 0.7)',
+        fontFamily: '"Cascadia Code", "JetBrains Mono", Consolas, monospace',
+        fontSize: '11px',
+        lineHeight: 1.5,
+        whiteSpace: 'pre-wrap',
+        overflowWrap: 'anywhere',
+        userSelect: 'text',
+    }),
     'errorBtn': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
         return {
@@ -633,11 +845,9 @@ const useStyles = createUseStyles({
         position: 'absolute',
         zIndex: 20,
     },
-    'resizeN': { top: 0, left: 10, right: 10, height: 5, cursor: 'n-resize' },
-    'resizeS': { bottom: 0, left: 10, right: 10, height: 5, cursor: 's-resize' },
+    // Width only: the height always follows the content.
     'resizeE': { top: 10, right: 0, bottom: 10, width: 5, cursor: 'e-resize' },
     'resizeW': { top: 10, left: 0, bottom: 10, width: 5, cursor: 'w-resize' },
-    'resizeSE': { bottom: 0, right: 0, width: 12, height: 12, cursor: 'se-resize' },
 })
 
 interface PlainResultClasses {
@@ -735,6 +945,88 @@ function PlainResult({
     )
 }
 
+interface ThinkingClasses {
+    thinkBlock: string
+    thinkRow: string
+    thinkRowDone: string
+    thinkChevron: string
+    thinkChevronOpen: string
+    thinkDrawer: string
+}
+
+/**
+ * The model's reasoning: "思考中 · 2.4s" with the thoughts streaming in a
+ * muted drawer, folded away into "已思考 3.1s" as soon as the answer starts.
+ */
+function ThinkingBlock({
+    reasoning,
+    startedAt,
+    endedAt,
+    loading,
+    answering,
+    classes,
+}: {
+    reasoning: string
+    startedAt: number
+    endedAt?: number
+    loading: boolean
+    answering: boolean
+    classes: ThinkingClasses
+}) {
+    const active = endedAt === undefined && loading
+    const [open, setOpen] = useState(!answering)
+    const [now, setNow] = useState(() => Date.now())
+    const drawerRef = useRef<HTMLDivElement>(null)
+
+    useEffect(() => {
+        if (!active) return
+        const timer = window.setInterval(() => setNow(Date.now()), 100)
+        return () => window.clearInterval(timer)
+    }, [active])
+
+    useEffect(() => {
+        if (answering) setOpen(false)
+    }, [answering])
+
+    useLayoutEffect(() => {
+        const el = drawerRef.current
+        if (el && active) el.scrollTop = el.scrollHeight
+    }, [reasoning, open, active])
+
+    const seconds = Math.max(0, ((endedAt ?? now) - startedAt) / 1000).toFixed(1)
+    return (
+        <div className={classes.thinkBlock}>
+            <button
+                type='button'
+                className={`${classes.thinkRow} ${active ? '' : classes.thinkRowDone}`}
+                onClick={() => setOpen((v) => !v)}
+                aria-expanded={open}
+                title={open ? '收起思考过程' : '展开思考过程'}
+            >
+                <svg
+                    className={`${classes.thinkChevron} ${open ? classes.thinkChevronOpen : ''}`}
+                    width='10'
+                    height='10'
+                    viewBox='0 0 24 24'
+                    fill='none'
+                    stroke='currentColor'
+                    strokeWidth='2.6'
+                    strokeLinecap='round'
+                    strokeLinejoin='round'
+                >
+                    <polyline points='9 6 15 12 9 18' />
+                </svg>
+                <span>{active ? `思考中 · ${seconds}s` : `已思考 ${seconds}s`}</span>
+            </button>
+            {open && reasoning && (
+                <div ref={drawerRef} className={classes.thinkDrawer}>
+                    {reasoning.trim()}
+                </div>
+            )}
+        </div>
+    )
+}
+
 /**
  * Where Rust placed the popup relative to the selection, in physical pixels
  * (payload of `inline-lookup-shown`). The popup keeps that edge anchored as
@@ -757,6 +1049,7 @@ export interface InlinePlacement {
 
 const MIN_WIDTH = 340
 const MAX_WIDTH = 580
+const DEFAULT_WIDTH = 412
 const MIN_HEIGHT = 124
 const MAX_HEIGHT = 560
 // Physical pixels of slack when checking whether the popup still sits where it was put.
@@ -775,6 +1068,13 @@ export interface InlineLookupProps {
     provider?: string
     isLoading?: boolean
     errorMessage?: string
+    /** HTTP status of the failed request, when there was one. */
+    errorStatus?: number
+    /** Streamed reasoning of a thinking model. */
+    reasoning?: string
+    /** Wall-clock start and end of the reasoning, in ms (a cached result may use 0 and the duration). */
+    thinkingStartedAt?: number
+    thinkingEndedAt?: number
     /** The action's `outputRenderingFormat`: only 'markdown' is rendered as Markdown. */
     renderFormat?: string
     /** The result is a dictionary entry for a single word. */
@@ -782,10 +1082,21 @@ export interface InlineLookupProps {
     pinned?: boolean
     exiting?: boolean
     enterTick?: number
+    /** Bumped when a pinned popup takes a new selection in place. */
+    refreshTick?: number
     placement?: InlinePlacement | null
+    /** The selection came from a control that accepts input: offer "替换". */
+    sourceEditable?: boolean
+    /** Seconds until the automatic retry after a rate limit. */
+    autoRetryLeft?: number
+    onCancelAutoRetry?: () => void
     onSwitchMode?: (mode: string) => void
+    onSetTargetLang?: (lang: LangCode) => void
     onRetry?: () => void
+    onStop?: () => void
     onOpenSettings?: () => void
+    onReplace?: (text: string) => void
+    onOutsideClick?: () => void
     onTogglePin?: () => void
     onExpand?: () => void
     onClose?: () => void
@@ -800,15 +1111,27 @@ export function InlineLookup({
     provider = '',
     isLoading = false,
     errorMessage = '',
+    errorStatus,
+    reasoning = '',
+    thinkingStartedAt,
+    thinkingEndedAt,
     renderFormat,
     isWordMode = false,
     pinned = false,
     exiting = false,
     enterTick = 0,
+    refreshTick = 0,
     placement = null,
+    sourceEditable = false,
+    autoRetryLeft,
+    onCancelAutoRetry,
     onSwitchMode,
+    onSetTargetLang,
     onRetry,
+    onStop,
     onOpenSettings,
+    onReplace,
+    onOutsideClick,
     onTogglePin,
     onExpand,
     onClose,
@@ -829,12 +1152,22 @@ export function InlineLookup({
     const [sourceExpanded, setSourceExpanded] = useState(false)
     const [copied, setCopied] = useState(false)
     const [retryingSpin, setRetryingSpin] = useState(false)
+    const [langMenuOpen, setLangMenuOpen] = useState(false)
+    const [errorDetailsOpen, setErrorDetailsOpen] = useState(false)
+    // A popup placed above the selection keeps its card against the window's
+    // bottom edge, so a window taller than the card never opens a gap there.
+    const [alignBottom, setAlignBottom] = useState(false)
 
     // Reset transient UI states on new selection popup
     useEffect(() => {
         setSourceExpanded(false)
         setCopied(false)
-    }, [enterTick, originalText])
+        setLangMenuOpen(false)
+    }, [enterTick, refreshTick, originalText])
+
+    useEffect(() => {
+        setErrorDetailsOpen(false)
+    }, [errorMessage])
 
     useEffect(() => {
         const localization = i18n as unknown as {
@@ -877,6 +1210,9 @@ export function InlineLookup({
     // While dormant (closing, hidden, or never shown) Rust owns the bounds.
     const dormantRef = useRef(true)
     const scheduleFitRef = useRef<() => void>(() => undefined)
+    // While a result streams in, the window only grows (see fitPopupHeight).
+    const streamingRef = useRef(isLoading)
+    const alignBottomRef = useRef(false)
 
     useEffect(() => {
         if (!isDesktop || !frameRef.current) return
@@ -902,7 +1238,14 @@ export function InlineLookup({
             ])
             if (dormantRef.current) return
             const width = Math.round(clamp(Math.round(size.width / scale), MIN_WIDTH, MAX_WIDTH) * scale)
-            const height = Math.ceil(clamp(Math.ceil(el.offsetHeight), MIN_HEIGHT, MAX_HEIGHT) * scale)
+            const logicalHeight = fitPopupHeight(
+                el.offsetHeight,
+                size.height / scale,
+                streamingRef.current,
+                MIN_HEIGHT,
+                MAX_HEIGHT
+            )
+            const height = Math.ceil(logicalHeight * scale)
             const work = monitor?.workArea
             let { x, y } = pos
 
@@ -926,6 +1269,11 @@ export function InlineLookup({
                     anchor.side = 'above'
                     y = aboveBottom - height
                 }
+            }
+            const nextAlignBottom = anchorRef.current?.side === 'above'
+            if (nextAlignBottom !== alignBottomRef.current) {
+                alignBottomRef.current = nextAlignBottom
+                setAlignBottom(nextAlignBottom)
             }
             if (work) {
                 const right = work.position.x + work.size.width
@@ -979,6 +1327,42 @@ export function InlineLookup({
         dormantRef.current = exiting || enterTick === 0
     }, [exiting, enterTick])
 
+    // Tighten the window once when a result completes.
+    useEffect(() => {
+        streamingRef.current = isLoading
+        scheduleFitRef.current()
+    }, [isLoading])
+
+    // Remember the width the user drags the popup to, across restarts.
+    const savedWidthRef = useRef<number | undefined>(settings.inlineLookupWidth)
+    useEffect(() => {
+        if (!isDesktop) return
+        let timer: number | undefined
+        const onResize = () => {
+            window.clearTimeout(timer)
+            timer = window.setTimeout(async () => {
+                if (dormantRef.current) return
+                const width = Math.round(window.innerWidth)
+                if (width < MIN_WIDTH - 1 || width > MAX_WIDTH + 1) return
+                const saved = savedWidthRef.current ?? DEFAULT_WIDTH
+                if (Math.abs(saved - width) < 2) return
+                savedWidthRef.current = width
+                try {
+                    await persistSettings({ inlineLookupWidth: width })
+                    const { events } = await import('@/tauri/bindings')
+                    await events.configUpdatedEvent.emit()
+                } catch (e) {
+                    console.error('Failed to save the popup width', e)
+                }
+            }, 800)
+        }
+        window.addEventListener('resize', onResize)
+        return () => {
+            window.clearTimeout(timer)
+            window.removeEventListener('resize', onResize)
+        }
+    }, [isDesktop])
+
     // Every show brings a fresh placement; fit to it even if the content
     // height did not change (Rust sized the window for the skeleton).
     useEffect(() => {
@@ -1006,36 +1390,62 @@ export function InlineLookup({
         [isDesktop]
     )
 
-    const handleCopy = useCallback(async () => {
-        if (!translatedText) return
-        try {
-            await navigator.clipboard.writeText(translatedText)
-        } catch {
-            const ta = document.createElement('textarea')
-            ta.value = translatedText
-            ta.style.position = 'fixed'
-            ta.style.opacity = '0'
-            document.body.appendChild(ta)
-            ta.select()
-            document.execCommand('copy')
-            document.body.removeChild(ta)
-        }
-        setCopied(true)
-        window.setTimeout(() => setCopied(false), 1600)
-    }, [translatedText])
+    const handleCopy = useCallback(
+        async (closeAfter = false) => {
+            if (!translatedText) return
+            try {
+                await navigator.clipboard.writeText(translatedText)
+            } catch {
+                const ta = document.createElement('textarea')
+                ta.value = translatedText
+                ta.style.position = 'fixed'
+                ta.style.opacity = '0'
+                document.body.appendChild(ta)
+                ta.select()
+                document.execCommand('copy')
+                document.body.removeChild(ta)
+            }
+            setCopied(true)
+            window.setTimeout(() => setCopied(false), 1600)
+            if (onClose && (closeAfter || settings.inlineAutoCloseAfterCopy)) {
+                // Long enough to see the check mark.
+                window.setTimeout(onClose, closeAfter ? 160 : 420)
+            }
+        },
+        [translatedText, onClose, settings.inlineAutoCloseAfterCopy]
+    )
+
+    const canReplace = Boolean(sourceEditable && onReplace && translatedText && !isLoading)
 
     // Keyboard micro-shortcuts inside the floating card:
     // - Ctrl/Cmd+C (no text highlighted): copy full translation with animated checkmark
+    // - Ctrl/Cmd+Shift+C: copy and close
+    // - Ctrl/Cmd+Shift+Enter: replace the selected text with the result
     // - Alt+1..4: switch between 翻译 / 润色 / 总结 / 解释
     // - Ctrl/Cmd+Enter: expand into the full translator window
+    // - Esc: close the language menu first, then the popup
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.shiftKey && !e.altKey) {
+            if (e.key === 'Escape' && langMenuOpen) {
+                e.preventDefault()
+                e.stopImmediatePropagation()
+                setLangMenuOpen(false)
+                return
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && !e.altKey) {
                 const selection = window.getSelection()?.toString()
-                if (!selection && translatedText) {
+                if (e.shiftKey && translatedText) {
+                    e.preventDefault()
+                    void handleCopy(true)
+                } else if (!e.shiftKey && !selection && translatedText) {
                     e.preventDefault()
                     void handleCopy()
                 }
+                return
+            }
+            if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === 'Enter') {
+                e.preventDefault()
+                if (canReplace) onReplace?.(translatedText)
                 return
             }
             if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && onExpand) {
@@ -1053,7 +1463,92 @@ export function InlineLookup({
         }
         document.addEventListener('keydown', onKeyDown)
         return () => document.removeEventListener('keydown', onKeyDown)
-    }, [translatedText, handleCopy, onExpand, onSwitchMode])
+    }, [translatedText, handleCopy, onExpand, onSwitchMode, langMenuOpen, canReplace, onReplace])
+
+    // Follow the end of a streaming result, until the user scrolls up.
+    const resultRef = useRef<HTMLDivElement>(null)
+    const followRef = useRef(true)
+    useEffect(() => {
+        followRef.current = true
+        if (resultRef.current) resultRef.current.scrollTop = 0
+    }, [enterTick, refreshTick, originalText, activeMode])
+    const handleResultScroll = useCallback(() => {
+        const el = resultRef.current
+        if (el) followRef.current = isScrolledToBottom(el)
+    }, [])
+    useLayoutEffect(() => {
+        const el = resultRef.current
+        if (!isLoading || !followRef.current || !el) return
+        if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight
+    }, [translatedText, reasoning, isLoading])
+
+    // The title bar moves the window only after the pointer travels 3px, so
+    // a double click (expand) is never swallowed by a drag that started.
+    const handleHeaderMouseDown = useCallback(
+        (e: React.MouseEvent) => {
+            if (!isDesktop || e.button !== 0) return
+            if ((e.target as HTMLElement).closest('button')) return
+            const startX = e.screenX
+            const startY = e.screenY
+            const cleanup = () => {
+                window.removeEventListener('mousemove', onMove)
+                window.removeEventListener('mouseup', cleanup)
+            }
+            const onMove = (ev: MouseEvent) => {
+                if ((ev.buttons & 1) === 0) {
+                    cleanup()
+                    return
+                }
+                if (Math.hypot(ev.screenX - startX, ev.screenY - startY) < 3) return
+                cleanup()
+                void import('@tauri-apps/api/webviewWindow')
+                    .then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().startDragging())
+                    .catch(() => undefined)
+            }
+            window.addEventListener('mousemove', onMove)
+            window.addEventListener('mouseup', cleanup)
+        },
+        [isDesktop]
+    )
+    const handleHeaderDoubleClick = useCallback(
+        (e: React.MouseEvent) => {
+            if ((e.target as HTMLElement).closest('button')) return
+            onExpand?.()
+        },
+        [onExpand]
+    )
+
+    // Clicks in the transparent margin around the card are clicks outside it.
+    const handleViewportMouseDown = useCallback(
+        (e: React.MouseEvent) => {
+            if (e.button !== 0) return
+            if (e.target === e.currentTarget || e.target === frameRef.current) {
+                onOutsideClick?.()
+            }
+        },
+        [onOutsideClick]
+    )
+
+    useEffect(() => {
+        if (!langMenuOpen) return
+        const onDown = (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null
+            if (!target?.closest('[data-lang-menu]')) setLangMenuOpen(false)
+        }
+        document.addEventListener('mousedown', onDown)
+        return () => document.removeEventListener('mousedown', onDown)
+    }, [langMenuOpen])
+
+    const errorInfo = useMemo(
+        () =>
+            errorMessage
+                ? classifyInlineError(errorMessage, {
+                      status: errorStatus,
+                      online: typeof navigator === 'undefined' ? true : navigator.onLine,
+                  })
+                : null,
+        [errorMessage, errorStatus]
+    )
 
     const handleRetryClick = useCallback(() => {
         setRetryingSpin(true)
@@ -1085,273 +1580,405 @@ export function InlineLookup({
         [renderFormat, translatedText, isWordMode]
     )
 
-    return (
-        <div className={styles.frame} ref={frameRef}>
-            <div key={enterTick} className={`${styles.card} ${exiting ? styles.cardExiting : ''}`}>
-                {/* Streaming Aurora Ribbon */}
-                <div className={styles.auroraBar} style={{ opacity: isLoading ? 1 : 0 }} />
+    const hasThinking = thinkingStartedAt !== undefined
+    const showLangMenuButton = Boolean(onSetTargetLang) && activeMode !== 'polishing' && Boolean(targetLang)
+    const showSkeleton = isLoading && !translatedText && !hasThinking
+    const showError = !isLoading && Boolean(errorMessage) && !translatedText
 
-                {/* Frameless resize edges */}
-                {isDesktop && (
-                    <>
-                        <div
-                            className={`${styles.resizeHandle} ${styles.resizeN}`}
-                            onMouseDown={() => handleResize('North')}
-                        />
-                        <div
-                            className={`${styles.resizeHandle} ${styles.resizeS}`}
-                            onMouseDown={() => handleResize('South')}
-                        />
-                        <div
-                            className={`${styles.resizeHandle} ${styles.resizeE}`}
-                            onMouseDown={() => handleResize('East')}
-                        />
-                        <div
-                            className={`${styles.resizeHandle} ${styles.resizeW}`}
-                            onMouseDown={() => handleResize('West')}
-                        />
-                        <div
-                            className={`${styles.resizeHandle} ${styles.resizeSE}`}
-                            onMouseDown={() => handleResize('SouthEast')}
-                        />
-                    </>
-                )}
-
-                {/* Minimalist Drag Header + Sliding Mode Pill Switcher */}
-                <div className={styles.header} data-tauri-drag-region>
-                    <div className={styles.modeTrack}>
-                        <div
-                            className={styles.modeIndicator}
-                            style={{
-                                transform: `translateX(${indicatorStyle.left}px)`,
-                                width: `${indicatorStyle.width}px`,
-                                opacity: indicatorStyle.ready ? 1 : 0,
-                            }}
-                        />
-                        {MINIMAL_MODES.map((item) => {
-                            const isActive = item.mode === activeMode
-                            return (
-                                <button
-                                    key={item.mode}
-                                    ref={(el) => {
-                                        tabRefs.current[item.mode] = el
-                                    }}
-                                    type='button'
-                                    className={`${styles.modeTab} ${isActive ? styles.modeTabActive : ''}`}
-                                    onClick={() => onSwitchMode?.(item.mode)}
-                                >
-                                    {item.label}
-                                </button>
-                            )
-                        })}
-                    </div>
-
-                    <div
-                        data-tauri-drag-region
-                        style={{ flex: 1, height: '26px', minWidth: '12px' }}
-                        onDoubleClick={() => onExpand?.()}
-                        title='拖动移动窗口，双击展开完整界面'
-                    />
-
-                    <div className={styles.headerActions}>
-                        {onTogglePin && (
-                            <button
-                                type='button'
-                                className={`${styles.iconBtn} ${pinned ? styles.iconBtnActive : ''}`}
-                                onClick={onTogglePin}
-                                title={pinned ? '取消置顶' : '置顶固定窗口'}
-                                aria-label='Pin'
-                                aria-pressed={pinned}
-                            >
-                                <svg
-                                    className={`${styles.pinIcon} ${pinned ? styles.pinIconPinned : ''}`}
-                                    width='14'
-                                    height='14'
-                                    viewBox='0 0 24 24'
-                                    fill={pinned ? 'currentColor' : 'none'}
-                                    stroke='currentColor'
-                                    strokeWidth='1.9'
-                                    strokeLinecap='round'
-                                    strokeLinejoin='round'
-                                >
-                                    <path d='M12 17v5' />
-                                    <path d='M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' />
-                                </svg>
-                            </button>
-                        )}
-                        {onExpand && (
-                            <button
-                                type='button'
-                                className={styles.iconBtn}
-                                onClick={onExpand}
-                                title='展开完整翻译界面'
-                                aria-label='Expand full translator'
-                            >
-                                <svg
-                                    width='14'
-                                    height='14'
-                                    viewBox='0 0 24 24'
-                                    fill='none'
-                                    stroke='currentColor'
-                                    strokeWidth='1.9'
-                                    strokeLinecap='round'
-                                    strokeLinejoin='round'
-                                >
-                                    <polyline points='15 3 21 3 21 9' />
-                                    <polyline points='9 21 3 21 3 15' />
-                                    <line x1='21' y1='3' x2='14' y2='10' />
-                                    <line x1='3' y1='21' x2='10' y2='14' />
-                                </svg>
-                            </button>
-                        )}
-                        {onClose && (
-                            <button
-                                type='button'
-                                className={styles.iconBtn}
-                                onClick={onClose}
-                                title='关闭 (Esc)'
-                                aria-label='Close'
-                            >
-                                <svg
-                                    width='14'
-                                    height='14'
-                                    viewBox='0 0 24 24'
-                                    fill='none'
-                                    stroke='currentColor'
-                                    strokeWidth='2'
-                                    strokeLinecap='round'
-                                    strokeLinejoin='round'
-                                >
-                                    <line x1='18' y1='6' x2='6' y2='18' />
-                                    <line x1='6' y1='6' x2='18' y2='18' />
-                                </svg>
-                            </button>
-                        )}
-                    </div>
-                </div>
-
-                {/* Collapsible Original Text Preview Strip */}
-                {trimmedSource && (
-                    <div
-                        className={styles.sourceStrip}
-                        onClick={() => setSourceExpanded((prev) => !prev)}
-                        title={sourceExpanded ? '点击收起原文' : '点击展开查看完整原文'}
+    const renderError = (info: NonNullable<typeof errorInfo>) => {
+        const counting = autoRetryLeft !== undefined
+        const hint = counting ? `${autoRetryLeft} 秒后自动重试` : info.hint
+        return (
+            <div className={styles.errorBox}>
+                <div className={styles.errorTitle}>{info.title}</div>
+                {hint && <div className={styles.errorHint}>{hint}</div>}
+                <div className={styles.errorActions}>
+                    {info.action === 'settings' && onOpenSettings && (
+                        <button
+                            type='button'
+                            className={`${styles.errorBtn} ${styles.errorPrimary}`}
+                            onClick={onOpenSettings}
+                        >
+                            打开设置
+                        </button>
+                    )}
+                    {onRetry && (
+                        <button
+                            type='button'
+                            className={`${styles.errorBtn} ${info.action === 'retry' ? styles.errorPrimary : ''}`}
+                            onClick={handleRetryClick}
+                        >
+                            {counting ? '立即重试' : '重试'}
+                        </button>
+                    )}
+                    {counting && onCancelAutoRetry && (
+                        <button type='button' className={styles.errorBtn} onClick={onCancelAutoRetry}>
+                            取消
+                        </button>
+                    )}
+                    {info.action === 'retry' && info.kind === 'unknown' && onOpenSettings && (
+                        <button type='button' className={styles.errorBtn} onClick={onOpenSettings}>
+                            打开设置
+                        </button>
+                    )}
+                    <button
+                        type='button'
+                        className={styles.errorDetailsToggle}
+                        onClick={() => setErrorDetailsOpen((v) => !v)}
+                        aria-expanded={errorDetailsOpen}
                     >
-                        <div className={`${styles.sourceText} ${sourceExpanded ? styles.sourceTextExpanded : ''}`}>
-                            {trimmedSource}
+                        {errorDetailsOpen ? '收起详情' : '详情'}
+                    </button>
+                </div>
+                {errorDetailsOpen && (
+                    <div className={styles.errorDetails}>
+                        {errorStatus ? `HTTP ${errorStatus}\n` : ''}
+                        {errorMessage}
+                    </div>
+                )}
+            </div>
+        )
+    }
+
+    return (
+        <div
+            className={styles.viewport}
+            style={{ justifyContent: alignBottom ? 'flex-end' : 'flex-start' }}
+            onMouseDown={handleViewportMouseDown}
+        >
+            <div className={styles.frame} ref={frameRef}>
+                <div key={enterTick} className={`${styles.card} ${exiting ? styles.cardExiting : ''}`}>
+                    {/* Streaming Aurora Ribbon */}
+                    <div className={styles.auroraBar} style={{ opacity: isLoading ? 1 : 0 }} />
+                    {/* One sweep when a pinned popup takes a new selection in place */}
+                    {refreshTick > 0 && <div key={refreshTick} className={styles.auroraSweep} />}
+
+                    {/* Frameless resize edges: width only */}
+                    {isDesktop && (
+                        <>
+                            <div
+                                className={`${styles.resizeHandle} ${styles.resizeE}`}
+                                onMouseDown={() => handleResize('East')}
+                            />
+                            <div
+                                className={`${styles.resizeHandle} ${styles.resizeW}`}
+                                onMouseDown={() => handleResize('West')}
+                            />
+                        </>
+                    )}
+
+                    {/* Minimalist Drag Header + Sliding Mode Pill Switcher */}
+                    <div
+                        className={styles.header}
+                        onMouseDown={handleHeaderMouseDown}
+                        onDoubleClick={handleHeaderDoubleClick}
+                    >
+                        <div className={styles.modeTrack}>
+                            <div
+                                className={styles.modeIndicator}
+                                style={{
+                                    transform: `translateX(${indicatorStyle.left}px)`,
+                                    width: `${indicatorStyle.width}px`,
+                                    opacity: indicatorStyle.ready ? 1 : 0,
+                                }}
+                            />
+                            {MINIMAL_MODES.map((item) => {
+                                const isActive = item.mode === activeMode
+                                return (
+                                    <button
+                                        key={item.mode}
+                                        ref={(el) => {
+                                            tabRefs.current[item.mode] = el
+                                        }}
+                                        type='button'
+                                        className={`${styles.modeTab} ${isActive ? styles.modeTabActive : ''}`}
+                                        onClick={() => onSwitchMode?.(item.mode)}
+                                    >
+                                        {item.label}
+                                    </button>
+                                )
+                            })}
                         </div>
-                        <div className={styles.sourceMeta} onClick={(e) => e.stopPropagation()}>
-                            {langPairText && <span className={styles.langBadge}>{langPairText}</span>}
-                            {sourceLang && (
-                                <span
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        opacity: 0.72,
-                                        cursor: 'pointer',
-                                    }}
-                                    title='朗读原文'
+
+                        <div className={styles.headerSpacer} title='拖动移动窗口，双击展开完整界面' />
+
+                        <div className={styles.headerActions}>
+                            {onTogglePin && (
+                                <button
+                                    type='button'
+                                    className={`${styles.iconBtn} ${pinned ? styles.iconBtnActive : ''}`}
+                                    onClick={onTogglePin}
+                                    title={pinned ? '取消置顶' : '置顶固定窗口'}
+                                    aria-label='Pin'
+                                    aria-pressed={pinned}
                                 >
-                                    <SpeakerIcon
-                                        key={speakerKey}
-                                        size={13}
-                                        lang={sourceLang}
-                                        text={trimmedSource}
-                                        provider={settings.tts?.provider}
-                                        voice={settings.tts?.voices?.find((v) => v.lang === sourceLang)?.voice}
-                                        rate={settings.tts?.rate}
-                                        volume={settings.tts?.volume}
-                                    />
-                                </span>
+                                    <svg
+                                        className={`${styles.pinIcon} ${pinned ? styles.pinIconPinned : ''}`}
+                                        width='14'
+                                        height='14'
+                                        viewBox='0 0 24 24'
+                                        fill={pinned ? 'currentColor' : 'none'}
+                                        stroke='currentColor'
+                                        strokeWidth='1.9'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <path d='M12 17v5' />
+                                        <path d='M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' />
+                                    </svg>
+                                </button>
+                            )}
+                            {onExpand && (
+                                <button
+                                    type='button'
+                                    className={styles.iconBtn}
+                                    onClick={onExpand}
+                                    title='展开完整翻译界面'
+                                    aria-label='Expand full translator'
+                                >
+                                    <svg
+                                        width='14'
+                                        height='14'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='1.9'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <polyline points='15 3 21 3 21 9' />
+                                        <polyline points='9 21 3 21 3 15' />
+                                        <line x1='21' y1='3' x2='14' y2='10' />
+                                        <line x1='3' y1='21' x2='10' y2='14' />
+                                    </svg>
+                                </button>
+                            )}
+                            {onClose && (
+                                <button
+                                    type='button'
+                                    className={styles.iconBtn}
+                                    onClick={onClose}
+                                    title='关闭 (Esc)'
+                                    aria-label='Close'
+                                >
+                                    <svg
+                                        width='14'
+                                        height='14'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='2'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <line x1='18' y1='6' x2='6' y2='18' />
+                                        <line x1='6' y1='6' x2='18' y2='18' />
+                                    </svg>
+                                </button>
                             )}
                         </div>
                     </div>
-                )}
 
-                {/* Hero Result Canvas */}
-                <div
-                    className={styles.resultArea}
-                    dir={resultDirection}
-                    style={{ fontSize: settings.fontSize ? Math.min(18, Math.max(13, settings.fontSize)) : 14.5 }}
-                >
-                    {isLoading && !translatedText ? (
-                        <div className={styles.skeletonBox}>
-                            <div className={styles.skeletonStatus}>
-                                <span className={styles.statusDot} />
-                                <span>{activeModeItem.loadingLabel}</span>
+                    {/* Collapsible Original Text Preview Strip */}
+                    {trimmedSource && (
+                        <div
+                            className={styles.sourceStrip}
+                            onClick={() => setSourceExpanded((prev) => !prev)}
+                            title={sourceExpanded ? '点击收起原文' : '点击展开查看完整原文'}
+                        >
+                            <div className={`${styles.sourceText} ${sourceExpanded ? styles.sourceTextExpanded : ''}`}>
+                                {trimmedSource}
                             </div>
-                            <div className={styles.skeletonBar} style={{ width: '92%' }} />
-                            <div className={styles.skeletonBar} style={{ width: '76%', animationDelay: '120ms' }} />
-                            <div className={styles.skeletonBar} style={{ width: '50%', animationDelay: '240ms' }} />
-                        </div>
-                    ) : !isLoading && errorMessage && !translatedText ? (
-                        <div className={styles.errorBox}>
-                            <div>{errorMessage}</div>
-                            <div className={styles.errorActions}>
-                                {onRetry && (
-                                    <button type='button' className={styles.errorBtn} onClick={handleRetryClick}>
-                                        重试
-                                    </button>
-                                )}
-                                {onOpenSettings && (
-                                    <button type='button' className={styles.errorBtn} onClick={onOpenSettings}>
-                                        打开设置
-                                    </button>
+                            <div className={styles.sourceMeta} onClick={(e) => e.stopPropagation()}>
+                                {langPairText &&
+                                    (showLangMenuButton ? (
+                                        <button
+                                            type='button'
+                                            data-lang-menu
+                                            className={`${styles.langBadge} ${styles.langBadgeBtn} ${
+                                                langMenuOpen ? styles.langBadgeOpen : ''
+                                            }`}
+                                            onClick={() => setLangMenuOpen((v) => !v)}
+                                            title='切换目标语言'
+                                            aria-haspopup='menu'
+                                            aria-expanded={langMenuOpen}
+                                        >
+                                            <span>{langPairText}</span>
+                                            <svg
+                                                width='9'
+                                                height='9'
+                                                viewBox='0 0 24 24'
+                                                fill='none'
+                                                stroke='currentColor'
+                                                strokeWidth='2.8'
+                                                strokeLinecap='round'
+                                                strokeLinejoin='round'
+                                            >
+                                                <polyline points='6 9 12 15 18 9' />
+                                            </svg>
+                                        </button>
+                                    ) : (
+                                        <span className={styles.langBadge}>{langPairText}</span>
+                                    ))}
+                                {sourceLang && (
+                                    <span
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            opacity: 0.72,
+                                            cursor: 'pointer',
+                                        }}
+                                        title='朗读原文'
+                                    >
+                                        <SpeakerIcon
+                                            key={speakerKey}
+                                            size={13}
+                                            lang={sourceLang}
+                                            text={trimmedSource}
+                                            provider={settings.tts?.provider}
+                                            voice={settings.tts?.voices?.find((v) => v.lang === sourceLang)?.voice}
+                                            rate={settings.tts?.rate}
+                                            volume={settings.tts?.volume}
+                                        />
+                                    </span>
                                 )}
                             </div>
-                        </div>
-                    ) : (
-                        <div className={styles.resultFade}>
-                            {renderFormat === 'markdown' ? (
-                                <>
-                                    {translatedText && <Markdown>{translatedText}</Markdown>}
-                                    {isLoading && <span className={styles.caret} />}
-                                </>
-                            ) : (
-                                <PlainResult
-                                    paragraphs={resultParagraphs}
-                                    caretClassName={isLoading ? styles.caret : undefined}
-                                    classes={styles}
-                                />
-                            )}
-                            {!isLoading && errorMessage && translatedText && (
-                                <div className={styles.errorBox} style={{ marginTop: 10 }}>
-                                    <div>{errorMessage}</div>
+                            {langMenuOpen && showLangMenuButton && (
+                                <div
+                                    className={styles.langMenu}
+                                    data-lang-menu
+                                    role='menu'
+                                    onClick={(e) => e.stopPropagation()}
+                                >
+                                    {QUICK_TARGET_LANGS.map((lang) => (
+                                        <button
+                                            key={lang}
+                                            type='button'
+                                            role='menuitem'
+                                            className={`${styles.langOption} ${
+                                                lang === targetLang ? styles.langOptionActive : ''
+                                            }`}
+                                            onClick={() => {
+                                                setLangMenuOpen(false)
+                                                onSetTargetLang?.(lang)
+                                            }}
+                                        >
+                                            {shortLangLabel(lang)}
+                                        </button>
+                                    ))}
                                 </div>
                             )}
                         </div>
                     )}
-                </div>
 
-                {/* Refined Footer Utility Bar + Expand Full App Pill */}
-                <div className={styles.footer}>
-                    <div className={styles.footerLeft}>
-                        <button
-                            type='button'
-                            className={`${styles.utilBtn} ${copied ? styles.copiedState : ''}`}
-                            onClick={handleCopy}
-                            disabled={!translatedText}
-                            style={{ opacity: translatedText ? 1 : 0.35 }}
-                            title='复制译文'
-                        >
-                            {copied ? (
-                                <>
-                                    <svg
-                                        width='13'
-                                        height='13'
-                                        viewBox='0 0 24 24'
-                                        fill='none'
-                                        stroke='currentColor'
-                                        strokeWidth='2.3'
-                                        strokeLinecap='round'
-                                        strokeLinejoin='round'
-                                    >
-                                        <polyline points='20 6 9 17 4 12' />
-                                    </svg>
-                                    <span>已复制</span>
-                                </>
-                            ) : (
-                                <>
+                    {/* Hero Result Canvas */}
+                    <div
+                        ref={resultRef}
+                        className={styles.resultArea}
+                        dir={resultDirection}
+                        onScroll={handleResultScroll}
+                        style={{ fontSize: settings.fontSize ? Math.min(18, Math.max(13, settings.fontSize)) : 14.5 }}
+                    >
+                        {hasThinking && thinkingStartedAt !== undefined && (
+                            <ThinkingBlock
+                                key={`${enterTick}|${trimmedSource}|${activeMode}|${thinkingStartedAt}`}
+                                reasoning={reasoning}
+                                startedAt={thinkingStartedAt}
+                                endedAt={thinkingEndedAt}
+                                loading={isLoading}
+                                answering={Boolean(translatedText)}
+                                classes={styles}
+                            />
+                        )}
+                        {showSkeleton ? (
+                            <div className={styles.skeletonBox}>
+                                <div className={styles.skeletonStatus}>
+                                    <span className={styles.statusDot} />
+                                    <span>{activeModeItem.loadingLabel}</span>
+                                </div>
+                                <div className={styles.skeletonBar} style={{ width: '92%' }} />
+                                <div className={styles.skeletonBar} style={{ width: '76%', animationDelay: '120ms' }} />
+                                <div className={styles.skeletonBar} style={{ width: '50%', animationDelay: '240ms' }} />
+                            </div>
+                        ) : showError && errorInfo ? (
+                            renderError(errorInfo)
+                        ) : isLoading && !translatedText ? null : (
+                            <div key={refreshTick} className={styles.resultFade}>
+                                {renderFormat === 'markdown' ? (
+                                    <>
+                                        {translatedText && <Markdown>{translatedText}</Markdown>}
+                                        {isLoading && <span className={styles.caret} />}
+                                    </>
+                                ) : (
+                                    <PlainResult
+                                        paragraphs={resultParagraphs}
+                                        caretClassName={isLoading ? styles.caret : undefined}
+                                        classes={styles}
+                                    />
+                                )}
+                                {!isLoading && errorMessage && translatedText && (
+                                    <div className={styles.errorBox} style={{ marginTop: 10 }}>
+                                        <div>{errorInfo?.title ?? errorMessage}</div>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Refined Footer Utility Bar + Expand Full App Pill */}
+                    <div className={styles.footer}>
+                        <div className={styles.footerLeft}>
+                            <button
+                                type='button'
+                                className={`${styles.utilBtn} ${copied ? styles.copiedState : ''}`}
+                                onClick={() => void handleCopy()}
+                                disabled={!translatedText}
+                                style={{ opacity: translatedText ? 1 : 0.35 }}
+                                title='复制译文 (Ctrl+C，Ctrl+Shift+C 复制并关闭)'
+                            >
+                                {copied ? (
+                                    <>
+                                        <svg
+                                            width='13'
+                                            height='13'
+                                            viewBox='0 0 24 24'
+                                            fill='none'
+                                            stroke='currentColor'
+                                            strokeWidth='2.3'
+                                            strokeLinecap='round'
+                                            strokeLinejoin='round'
+                                        >
+                                            <polyline points='20 6 9 17 4 12' />
+                                        </svg>
+                                        <span>已复制</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <svg
+                                            width='13'
+                                            height='13'
+                                            viewBox='0 0 24 24'
+                                            fill='none'
+                                            stroke='currentColor'
+                                            strokeWidth='1.9'
+                                            strokeLinecap='round'
+                                            strokeLinejoin='round'
+                                        >
+                                            <rect x='9' y='9' width='13' height='13' rx='2' ry='2' />
+                                            <path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+                                        </svg>
+                                        <span>复制</span>
+                                    </>
+                                )}
+                            </button>
+
+                            {canReplace && (
+                                <button
+                                    type='button'
+                                    className={styles.utilBtn}
+                                    onClick={() => onReplace?.(translatedText)}
+                                    title='用结果替换原文 (Ctrl+Shift+Enter)'
+                                >
                                     <svg
                                         width='13'
                                         height='13'
@@ -1362,83 +1989,94 @@ export function InlineLookup({
                                         strokeLinecap='round'
                                         strokeLinejoin='round'
                                     >
-                                        <rect x='9' y='9' width='13' height='13' rx='2' ry='2' />
-                                        <path d='M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' />
+                                        <polyline points='17 1 21 5 17 9' />
+                                        <path d='M3 11V9a4 4 0 0 1 4-4h14' />
+                                        <polyline points='7 23 3 19 7 15' />
+                                        <path d='M21 13v2a4 4 0 0 1-4 4H3' />
                                     </svg>
-                                    <span>复制</span>
-                                </>
+                                    <span>替换</span>
+                                </button>
                             )}
-                        </button>
 
-                        {onRetry && (
+                            {isLoading && onStop ? (
+                                <button type='button' className={styles.utilBtn} onClick={onStop} title='停止生成'>
+                                    <svg width='13' height='13' viewBox='0 0 24 24' fill='currentColor'>
+                                        <rect x='6' y='6' width='12' height='12' rx='2.5' />
+                                    </svg>
+                                    <span>停止</span>
+                                </button>
+                            ) : (
+                                onRetry && (
+                                    <button
+                                        type='button'
+                                        className={styles.utilBtn}
+                                        onClick={handleRetryClick}
+                                        title='重新生成'
+                                    >
+                                        <svg
+                                            className={retryingSpin ? styles.spinning : undefined}
+                                            width='13'
+                                            height='13'
+                                            viewBox='0 0 24 24'
+                                            fill='none'
+                                            stroke='currentColor'
+                                            strokeWidth='1.9'
+                                            strokeLinecap='round'
+                                            strokeLinejoin='round'
+                                        >
+                                            <path d='M21 12a9 9 0 1 1-2.64-6.36' />
+                                            <polyline points='21 3 21 9 15 9' />
+                                        </svg>
+                                    </button>
+                                )
+                            )}
+
+                            {translatedText && (targetLang || sourceLang) && (
+                                <div className={styles.utilBtn} title='朗读译文'>
+                                    <SpeakerIcon
+                                        key={speakerKey}
+                                        size={13}
+                                        lang={(activeMode === 'polishing' ? sourceLang : targetLang) ?? 'en'}
+                                        text={translatedText}
+                                        provider={settings.tts?.provider}
+                                        voice={
+                                            settings.tts?.voices?.find(
+                                                (v) => v.lang === (activeMode === 'polishing' ? sourceLang : targetLang)
+                                            )?.voice
+                                        }
+                                        rate={settings.tts?.rate}
+                                        volume={settings.tts?.volume}
+                                    />
+                                </div>
+                            )}
+
+                            {provider && <span className={styles.providerTag}>{provider}</span>}
+                        </div>
+
+                        {onExpand && (
                             <button
                                 type='button'
-                                className={styles.utilBtn}
-                                onClick={handleRetryClick}
-                                title='重新生成'
+                                className={styles.expandPill}
+                                onClick={onExpand}
+                                title='展开完整的 NextAI Translator 主界面'
                             >
+                                <span>完整界面</span>
                                 <svg
-                                    className={retryingSpin ? styles.spinning : undefined}
-                                    width='13'
-                                    height='13'
+                                    width='12'
+                                    height='12'
                                     viewBox='0 0 24 24'
                                     fill='none'
                                     stroke='currentColor'
-                                    strokeWidth='1.9'
+                                    strokeWidth='2.1'
                                     strokeLinecap='round'
                                     strokeLinejoin='round'
                                 >
-                                    <path d='M21 12a9 9 0 1 1-2.64-6.36' />
-                                    <polyline points='21 3 21 9 15 9' />
+                                    <line x1='7' y1='17' x2='17' y2='7' />
+                                    <polyline points='8 7 17 7 17 16' />
                                 </svg>
                             </button>
                         )}
-
-                        {translatedText && (targetLang || sourceLang) && (
-                            <div className={styles.utilBtn} title='朗读译文'>
-                                <SpeakerIcon
-                                    key={speakerKey}
-                                    size={13}
-                                    lang={(activeMode === 'polishing' ? sourceLang : targetLang) ?? 'en'}
-                                    text={translatedText}
-                                    provider={settings.tts?.provider}
-                                    voice={
-                                        settings.tts?.voices?.find(
-                                            (v) => v.lang === (activeMode === 'polishing' ? sourceLang : targetLang)
-                                        )?.voice
-                                    }
-                                    rate={settings.tts?.rate}
-                                    volume={settings.tts?.volume}
-                                />
-                            </div>
-                        )}
-
-                        {provider && <span className={styles.providerTag}>{provider}</span>}
                     </div>
-
-                    {onExpand && (
-                        <button
-                            type='button'
-                            className={styles.expandPill}
-                            onClick={onExpand}
-                            title='展开完整的 NextAI Translator 主界面'
-                        >
-                            <span>完整界面</span>
-                            <svg
-                                width='12'
-                                height='12'
-                                viewBox='0 0 24 24'
-                                fill='none'
-                                stroke='currentColor'
-                                strokeWidth='2.1'
-                                strokeLinecap='round'
-                                strokeLinejoin='round'
-                            >
-                                <line x1='7' y1='17' x2='17' y2='7' />
-                                <polyline points='8 7 17 7 17 16' />
-                            </svg>
-                        </button>
-                    )}
                 </div>
             </div>
         </div>

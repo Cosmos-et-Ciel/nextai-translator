@@ -162,4 +162,10 @@ export interface ISettings {
     claudeThinking: boolean
     claudeThinkingLevel: 'low' | 'medium' | 'high'
     useCompactLookup?: boolean
+    /** How the selection is read: UI Automation first ('smart'), or always the clipboard ('compat'). */
+    selectionReadMode?: 'smart' | 'compat'
+    /** Close the inline popup after copying its result. */
+    inlineAutoCloseAfterCopy?: boolean
+    /** The inline popup's width the user last chose, in logical pixels. */
+    inlineLookupWidth?: number
 }

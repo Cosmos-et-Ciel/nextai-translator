@@ -137,11 +137,13 @@ pub async fn show_translator_window_with_selected_text_command() {
         .and_then(|conf| conf.use_compact_lookup)
         .unwrap_or(true);
 
-    // Reading the selection waits on the target app's copy; keep that wait
-    // off the async runtime's worker threads.
-    let selected_text = tauri::async_runtime::spawn_blocking(crate::selection::read_selected_text)
-        .await
-        .unwrap_or_default();
+    // Reading the selection waits on UI Automation or the target app's copy;
+    // keep that wait off the async runtime's worker threads.
+    let (selected_text, editable) =
+        tauri::async_runtime::spawn_blocking(crate::selection::read_selection)
+            .await
+            .unwrap_or_default();
+    set_source_editable(editable);
 
     if use_compact && !selected_text.trim().is_empty() {
         open_compact_lookup(selected_text);
@@ -216,6 +218,14 @@ pub fn close_thumb() {
                     .unwrap();
                 window.set_always_on_top(false).unwrap();
                 window.hide().unwrap();
+                // Shown with a raw ShowWindow, so hide it the same way too.
+                #[cfg(target_os = "windows")]
+                if let Ok(hwnd) = window.hwnd() {
+                    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+                    unsafe {
+                        let _ = ShowWindow(windows::Win32::Foundation::HWND(hwnd.0), SW_HIDE);
+                    }
+                }
                 set_webview_visibility(&window, false);
             }
             None => {}
@@ -224,9 +234,37 @@ pub fn close_thumb() {
     }
 }
 
+/// Shows the orb with its top-left corner at (x, y), in physical pixels. It
+/// never takes the focus: the app the text was selected in keeps it, so a
+/// copy the orb needs later still reaches that app.
 pub fn show_thumb(x: i32, y: i32) {
     let window = get_thumb_window(x, y);
     set_webview_visibility(&window, true);
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SW_SHOWNOACTIVATE,
+        };
+        if let Ok(hwnd) = window.hwnd() {
+            let hwnd = windows::Win32::Foundation::HWND(hwnd.0);
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+            }
+        } else {
+            window.show().unwrap();
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
     window.show().unwrap();
     nudge_webview_visibility(&window);
     if let Some(handle) = APP_HANDLE.get() {
@@ -236,7 +274,6 @@ pub fn show_thumb(x: i32, y: i32) {
 
 pub fn get_thumb_window(x: i32, y: i32) -> tauri::WebviewWindow {
     let handle = APP_HANDLE.get().unwrap();
-    let position_offset = 10.0 as f64;
     let window = match handle.get_webview_window(THUMB_WIN_NAME) {
         Some(window) => {
             debug_println!("Thumb window already exists");
@@ -276,13 +313,22 @@ pub fn get_thumb_window(x: i32, y: i32) -> tauri::WebviewWindow {
             {
                 // use SetWindowLongPtrW in tao page to disable minimize, maximize and close buttons
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    SetWindowLongPtrW, GWL_STYLE, WS_POPUP,
+                    GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, GWL_STYLE, WS_EX_NOACTIVATE,
+                    WS_EX_TOOLWINDOW, WS_POPUP,
                 };
                 // Tauri's hwnd() comes from its own `windows` version, which may differ from ours.
                 let hwnd = windows::Win32::Foundation::HWND(window.hwnd().unwrap().0);
                 unsafe {
                     let style: u32 = WS_POPUP.0;
                     SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
+                    // Clicking the orb must not take the focus from the app
+                    // the text was selected in.
+                    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    SetWindowLongPtrW(
+                        hwnd,
+                        GWL_EXSTYLE,
+                        ex_style | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize,
+                    );
                 }
                 window
                     .set_size(tauri::LogicalSize {
@@ -303,18 +349,10 @@ pub fn get_thumb_window(x: i32, y: i32) -> tauri::WebviewWindow {
 
     if cfg!(target_os = "macos") {
         window
-            .set_position(LogicalPosition::new(
-                x as f64 + position_offset,
-                y as f64 + position_offset,
-            ))
+            .set_position(LogicalPosition::new(x as f64, y as f64))
             .unwrap();
     } else {
-        window
-            .set_position(PhysicalPosition::new(
-                x as f64 + position_offset,
-                y as f64 + position_offset,
-            ))
-            .unwrap();
+        window.set_position(PhysicalPosition::new(x, y)).unwrap();
     }
 
     window
@@ -1111,6 +1149,13 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
             window
         }
         None => {
+            // The width the user last dragged the popup to.
+            let width = config::get_config()
+                .ok()
+                .and_then(|c| c.inline_lookup_width)
+                .filter(|w| w.is_finite())
+                .unwrap_or(INLINE_DEFAULT_WIDTH)
+                .clamp(INLINE_MIN_WIDTH, INLINE_MAX_WIDTH);
             #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
             let mut builder = tauri::WebviewWindowBuilder::new(
                 handle,
@@ -1119,7 +1164,7 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
             )
             .title("")
             .fullscreen(false)
-            .inner_size(412.0, 192.0)
+            .inner_size(width, 192.0)
             .min_inner_size(340.0, 124.0)
             .max_inner_size(580.0, 560.0)
             .visible(false)
@@ -1193,7 +1238,52 @@ struct InlinePlacement {
 struct InlineShownPayload {
     show_seq: u32,
     placement: Option<InlinePlacement>,
+    /// Pinned and already on screen: the popup refreshes in place.
+    in_place: bool,
+    /// The selection came from a control that accepts input.
+    source_editable: bool,
 }
+
+/// The latest `inline-lookup-shown` payload, for a page that loads after it.
+static LAST_INLINE_SHOWN: std::sync::Mutex<Option<InlineShownPayload>> =
+    std::sync::Mutex::new(None);
+
+/// The popup's latest show, as JSON (empty when hidden): the page of a
+/// window created by that show loads too late for its event.
+#[tauri::command]
+#[specta::specta]
+pub fn get_inline_lookup_shown() -> String {
+    let visible = APP_HANDLE
+        .get()
+        .and_then(|handle| handle.get_webview_window(INLINE_LOOKUP_WIN_NAME))
+        .map(|window| window.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    if !visible {
+        return String::new();
+    }
+    LAST_INLINE_SHOWN
+        .lock()
+        .ok()
+        .and_then(|last| last.clone())
+        .and_then(|payload| serde_json::to_string(&payload).ok())
+        .unwrap_or_default()
+}
+
+/// Whether the control the current lookup's text came from accepts input,
+/// so the popup can offer to replace the selection with the result.
+static SOURCE_EDITABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_source_editable(editable: bool) {
+    SOURCE_EDITABLE.store(editable, Ordering::Release);
+}
+
+/// The popup's bounds when it was expanded into the full window, so
+/// collapsing brings it back where it was. Physical x, y, width, height.
+static LAST_INLINE_BOUNDS: std::sync::Mutex<Option<(i32, i32, i32, i32)>> =
+    std::sync::Mutex::new(None);
+
+/// The transparent margin around the popup's card, in logical pixels.
+const INLINE_FRAME_PADDING: f64 = 12.0;
 
 /// Moves and resizes in one step, so the popup never shows an intermediate
 /// frame at the new size but the old position (or the reverse).
@@ -1229,6 +1319,10 @@ fn place_inline_lookup_window(window: &tauri::WebviewWindow) -> Option<InlinePla
         .lock()
         .ok()
         .and_then(|mut anchor| anchor.take());
+    // A new placement: an older expand no longer says where to collapse to.
+    if let Ok(mut last) = LAST_INLINE_BOUNDS.lock() {
+        *last = None;
+    }
     let anchor = pending.unwrap_or_else(|| {
         let (mut x, mut y) = (mouse_x, mouse_y);
         if cfg!(target_os = "macos") {
@@ -1296,6 +1390,7 @@ pub fn show_inline_lookup_window(
     } else {
         None
     };
+    let in_place = to_mouse_position && keep_position;
     let show_seq = INLINE_SHOW_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
     let was_pinned = window.is_always_on_top().unwrap_or(false);
     set_webview_visibility(&window, true);
@@ -1308,15 +1403,19 @@ pub fn show_inline_lookup_window(
     if !was_pinned {
         let _ = window.set_always_on_top(false);
     }
+    let payload = InlineShownPayload {
+        show_seq,
+        placement,
+        in_place,
+        source_editable: SOURCE_EDITABLE.load(Ordering::Acquire),
+    };
+    // The first show creates the window: its page is still loading and
+    // misses the event, so it asks for this on load.
+    if let Ok(mut last) = LAST_INLINE_SHOWN.lock() {
+        *last = Some(payload.clone());
+    }
     if let Some(handle) = APP_HANDLE.get() {
-        let _ = handle.emit_to(
-            INLINE_LOOKUP_WIN_NAME,
-            "inline-lookup-shown",
-            InlineShownPayload {
-                show_seq,
-                placement,
-            },
-        );
+        let _ = handle.emit_to(INLINE_LOOKUP_WIN_NAME, "inline-lookup-shown", payload);
     }
     window
 }
@@ -1394,10 +1493,81 @@ pub fn set_inline_lookup_bounds(x: i32, y: i32, width: u32, height: u32) {
     }
 }
 
+/// Back from the full window to the popup: it returns where it was before
+/// it was expanded, or else to the full window's corner - not to the
+/// button that was clicked.
 #[tauri::command]
 #[specta::specta]
 pub async fn show_inline_lookup_window_command() {
-    show_inline_lookup_window(false, true, true);
+    let window = get_inline_lookup_window();
+    let remembered = LAST_INLINE_BOUNDS.lock().ok().and_then(|mut b| b.take());
+    let bounds = remembered.or_else(|| {
+        let handle = APP_HANDLE.get()?;
+        let translator = handle.get_webview_window(TRANSLATOR_WIN_NAME)?;
+        let pos = translator.outer_position().ok()?;
+        let size = window.outer_size().ok()?;
+        let scale = translator.scale_factor().unwrap_or(1.0);
+        let pad = (INLINE_FRAME_PADDING * scale).round() as i32;
+        Some((
+            pos.x - pad,
+            pos.y - pad,
+            size.width as i32,
+            (INLINE_SKELETON_HEIGHT * scale).round() as i32,
+        ))
+    });
+    if let Some((x, y, width, height)) = bounds {
+        let monitor = get_current_monitor();
+        let work = monitor.work_area();
+        let (wx, wy) = (work.position.x, work.position.y);
+        let (ww, wh) = (work.size.width as i32, work.size.height as i32);
+        let x = x.clamp(wx, (wx + ww - width).max(wx));
+        let y = y.clamp(wy, (wy + wh - height).max(wy));
+        set_window_bounds(&window, x, y, width, height);
+    }
+    show_inline_lookup_window(false, false, true);
+}
+
+/// From the popup to the full window, which opens where the popup's card
+/// was (unless the user fixed its position). The popup's place is kept for
+/// the way back.
+#[tauri::command]
+#[specta::specta]
+pub async fn expand_inline_lookup() {
+    let Some(handle) = APP_HANDLE.get() else {
+        return;
+    };
+    let mut card_origin = None;
+    if let Some(inline) = handle.get_webview_window(INLINE_LOOKUP_WIN_NAME) {
+        if inline.is_visible().unwrap_or(false) {
+            if let (Ok(pos), Ok(size)) = (inline.outer_position(), inline.outer_size()) {
+                if let Ok(mut last) = LAST_INLINE_BOUNDS.lock() {
+                    *last = Some((pos.x, pos.y, size.width as i32, size.height as i32));
+                }
+                let scale = inline.scale_factor().unwrap_or(1.0);
+                let pad = (INLINE_FRAME_PADDING * scale).round() as i32;
+                card_origin = Some((pos.x + pad, pos.y + pad));
+            }
+        }
+    }
+    remember_active_window();
+    let restore_previous_position = config::get_config()
+        .ok()
+        .and_then(|c| c.restore_previous_position)
+        .unwrap_or(false);
+    let window = get_translator_window(false, false, false);
+    if let (false, Some((x, y))) = (restore_previous_position, card_origin) {
+        if let Ok(size) = window.outer_size() {
+            let monitor = get_current_monitor();
+            let work = monitor.work_area();
+            let (wx, wy) = (work.position.x, work.position.y);
+            let (ww, wh) = (work.size.width as i32, work.size.height as i32);
+            let (width, height) = (size.width as i32, size.height as i32);
+            let x = x.clamp(wx, (wx + ww - width).max(wx));
+            let y = y.clamp(wy, (wy + wh - height).max(wy));
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+        }
+    }
+    show_translator_window(false, false, true);
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]

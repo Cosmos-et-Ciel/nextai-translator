@@ -60,6 +60,30 @@ describe('acceptSnapshot', () => {
     it('treats snapshots without run metadata as current', () => {
         expect(acceptSnapshot({ originalText: 'a', actionMode: 'translate' }, idle)).toBe('show')
     })
+
+    it('ignores snapshots that predate a target language picked in the popup', () => {
+        expect(
+            acceptSnapshot(
+                { originalText: 'a', actionMode: 'translate', targetLang: 'zh-Hans', runTarget: 'zh-Hans' },
+                { pendingSource: null, pendingMode: null, pendingTarget: 'ja' }
+            )
+        ).toBe('ignore')
+    })
+
+    it('keeps the skeleton until the run for the new target language starts', () => {
+        expect(
+            acceptSnapshot(
+                { originalText: 'a', actionMode: 'translate', targetLang: 'ja', runText: 'a', runTarget: 'zh-Hans' },
+                { pendingSource: null, pendingMode: null, pendingTarget: 'ja' }
+            )
+        ).toBe('pending')
+        expect(
+            acceptSnapshot(
+                { originalText: 'a', actionMode: 'translate', targetLang: 'ja', runText: 'a', runTarget: 'ja' },
+                { pendingSource: null, pendingMode: null, pendingTarget: 'ja' }
+            )
+        ).toBe('show')
+    })
 })
 
 describe('sameSource', () => {

@@ -369,12 +369,88 @@ export async function localDetectLang(text: string): Promise<LangCode> {
     }
 }
 
+/**
+ * The language of a text whose script settles it, decided without a network
+ * round trip: kana means Japanese, Hangul Korean, Han characters that
+ * outweigh the Latin words Chinese, and Thai, Greek, Hebrew or Russian
+ * Cyrillic their language. Latin and Arabic script, Ukrainian-or-Russian
+ * Cyrillic and mixed texts stay undecided (`undefined`).
+ */
+export function quickDetectLang(text: string): LangCode | undefined {
+    const sample = text.length > 400 ? text.slice(0, 400) : text
+    let han = 0
+    let kana = 0
+    let hangul = 0
+    let thai = 0
+    let greek = 0
+    let hebrew = 0
+    let cyrillic = 0
+    let otherScript = 0
+    for (const char of sample) {
+        const code = char.codePointAt(0) ?? 0
+        if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf)) han++
+        else if (code >= 0x3040 && code <= 0x30ff) kana++
+        else if ((code >= 0xac00 && code <= 0xd7af) || (code >= 0x1100 && code <= 0x11ff)) hangul++
+        else if (code >= 0x0e00 && code <= 0x0e7f) thai++
+        else if (code >= 0x0370 && code <= 0x03ff) greek++
+        else if (code >= 0x0590 && code <= 0x05ff) hebrew++
+        else if (code >= 0x0400 && code <= 0x04ff) cyrillic++
+        else if (code >= 0x0600 && code <= 0x06ff) otherScript++
+    }
+    const latinWords = sample.match(/[A-Za-zÀ-ɏ]+/g)?.length ?? 0
+    const outweighsLatin = (count: number) => count > 0 && count >= latinWords && otherScript === 0
+    if (kana > 0 && outweighsLatin(kana + han)) return 'ja'
+    if (hangul > 0 && hangul >= han && outweighsLatin(hangul)) return 'ko'
+    if (han > 0 && kana === 0 && hangul === 0 && outweighsLatin(han)) {
+        return isTraditional(sample) ? 'zh-Hant' : 'zh-Hans'
+    }
+    if (outweighsLatin(thai)) return 'th'
+    if (outweighsLatin(greek)) return 'el'
+    if (outweighsLatin(hebrew)) return 'he'
+    if (outweighsLatin(cyrillic)) {
+        // Only letters no other Cyrillic language uses settle it.
+        const russianOnly = /[ыэЫЭ]/.test(sample)
+        const otherLanguage = /[іїєґўјљњћџѓќѕІЇЄҐЎЈЉЊЋЏЃЌЅ]/.test(sample)
+        if (russianOnly && !otherLanguage) return 'ru'
+    }
+    return undefined
+}
+
+/** How long a remote detector may take before the local answer is used. */
+export const REMOTE_DETECT_TIMEOUT_MS = 400
+const DETECT_CACHE_LIMIT = 64
+// Mode switches and retries detect the same text again; the answer is kept.
+const detectCache = new Map<string, LangCode>()
+
+function rememberDetected(key: string, lang: LangCode) {
+    detectCache.delete(key)
+    detectCache.set(key, lang)
+    while (detectCache.size > DETECT_CACHE_LIMIT) {
+        const oldest = detectCache.keys().next().value
+        if (oldest === undefined) break
+        detectCache.delete(oldest)
+    }
+}
+
+export function clearDetectLangCache() {
+    detectCache.clear()
+}
+
 export async function detectLang(text: string): Promise<LangCode> {
     let detectedText = text
     if (detectedText.length > 1000) {
         detectedText = detectedText.slice(0, 1000)
     }
+    const quick = quickDetectLang(detectedText)
+    if (quick) {
+        return quick
+    }
     const settings = await getSettings()
+    const cacheKey = `${settings.languageDetectionEngine ?? 'local'}\u0000${detectedText}`
+    const cached = detectCache.get(cacheKey)
+    if (cached) {
+        return cached
+    }
     let remoteDetect: ((text: string) => Promise<LangCode | undefined>) | undefined
     switch (settings.languageDetectionEngine) {
         case 'baidu':
@@ -396,16 +472,36 @@ export async function detectLang(text: string): Promise<LangCode> {
         // answer 'en'. With a Chinese default target language that turned a
         // Chinese input into a Chinese -> Chinese "translation" (#1906).
         // Treat any failure as "unknown" and let the local detector decide.
-        try {
-            const lang = await remoteDetect(detectedText)
-            if (lang) {
+        // A slow detector must not hold up the first character either: past
+        // the timeout the local answer is used, and a late remote answer is
+        // still remembered for the next run on the same text.
+        const remote = remoteDetect(detectedText).then(
+            (lang) => {
+                if (lang) rememberDetected(cacheKey, lang)
                 return lang
+            },
+            (e) => {
+                console.warn('remote language detection failed, falling back to local detection:', e)
+                return undefined
             }
-        } catch (e) {
-            console.warn('remote language detection failed, falling back to local detection:', e)
+        )
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timeout = new Promise<'timeout'>((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), REMOTE_DETECT_TIMEOUT_MS)
+        })
+        const lang = await Promise.race([remote, timeout])
+        clearTimeout(timer)
+        if (lang && lang !== 'timeout') {
+            return lang
+        }
+        if (lang === 'timeout') {
+            // Not remembered: the remote answer may still arrive.
+            return await localDetectLang(detectedText)
         }
     }
-    return await localDetectLang(detectedText)
+    const local = await localDetectLang(detectedText)
+    rememberDetected(cacheKey, local)
+    return local
 }
 
 export function getLangConfig(langCode: LangCode): LanguageConfig {

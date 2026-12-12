@@ -13,7 +13,9 @@ import { PREFIX } from '../../common/constants'
 import { ErrorBoundary } from 'react-error-boundary'
 import { ErrorFallback } from '../../common/components/ErrorFallback'
 import { LangCode } from '../../common/lang'
-import { acceptSnapshot, sameSource } from './inlineSnapshot'
+import { classifyInlineError } from '../../common/components/inlineErrors'
+import { acceptSnapshot, normalizeSource, sameSource } from './inlineSnapshot'
+import { InlineResultCache } from './inlineResultCache'
 
 const engine = new Styletron({
     prefix: `${PREFIX}-styletron-`,
@@ -32,16 +34,26 @@ interface ChunkPayload {
     error?: string
     runText?: string
     runMode?: string
+    runTarget?: string
     renderFormat?: string
     isWordMode?: boolean
+    reasoning?: string
+    thinkingStartedAt?: number
+    thinkingEndedAt?: number
+    errorStatus?: number
 }
 
 interface ShownPayload {
     showSeq?: number
     placement?: InlinePlacement | null
+    /** Shown again while pinned and visible: refresh in place, no entrance. */
+    inPlace?: boolean
+    /** The control the text was selected in accepts input. */
+    sourceEditable?: boolean
 }
 
 const EXIT_MS = 125
+const PENDING_TIMEOUT_MS = 2000
 
 export function InlineLookupWindow() {
     const { theme } = useTheme()
@@ -53,37 +65,83 @@ export function InlineLookupWindow() {
     const [provider, setProvider] = useState('')
     const [isLoading, setIsLoading] = useState(false)
     const [errorMessage, setErrorMessage] = useState('')
+    const [errorStatus, setErrorStatus] = useState<number | undefined>()
     const [renderFormat, setRenderFormat] = useState<string | undefined>()
     const [isWordMode, setIsWordMode] = useState(false)
+    const [reasoning, setReasoning] = useState('')
+    const [thinkingStartedAt, setThinkingStartedAt] = useState<number | undefined>()
+    const [thinkingEndedAt, setThinkingEndedAt] = useState<number | undefined>()
     const [pinned, setPinned] = useState(false)
     // Stays true from the start of a close until the next show: while hidden
     // the card rests fully transparent, so a re-show never flashes old content.
     const [exiting, setExiting] = useState(false)
     const [enterTick, setEnterTick] = useState(0)
+    const [refreshTick, setRefreshTick] = useState(0)
     const [placement, setPlacement] = useState<InlinePlacement | null>(null)
+    const [sourceEditable, setSourceEditable] = useState(false)
+    const [autoRetryLeft, setAutoRetryLeft] = useState<number | undefined>()
 
     const updatingPin = useRef(false)
     const pinnedRef = useRef(false)
+    const exitingRef = useRef(false)
     // The source text the popup is displaying.
     const sourceRef = useRef('')
-    // A mode picked in the popup that the translator has not applied yet.
+    const actionModeRef = useRef('translate')
+    const targetLangRef = useRef<LangCode | undefined>()
+    // A mode or target picked in the popup that the translator has not applied yet.
     const pendingModeRef = useRef<string | null>(null)
     const pendingModeTimerRef = useRef<number | undefined>()
+    const pendingTargetRef = useRef<string | null>(null)
+    const pendingTargetTimerRef = useRef<number | undefined>()
     // Set by `change-text` until the translator's snapshots catch up with it.
     const pendingSourceRef = useRef<string | null>(null)
     const closeTokenRef = useRef(0)
     const closingRef = useRef(false)
     const showSeqRef = useRef(0)
+    const cacheRef = useRef(new InlineResultCache())
+    // A cached result on screen while the translator catches up with it.
+    const heldRef = useRef<{ source: string; mode: string } | null>(null)
+    // The user stopped the current run: its partial result is not cached.
+    const stopRequestedRef = useRef(false)
+    // Rate-limit auto retry: one per source and mode.
+    const autoRetriedRef = useRef(new Set<string>())
+    const autoRetryDeadlineRef = useRef<number | undefined>()
+    const isLoadingRef = useRef(false)
 
     useEffect(() => {
         pinnedRef.current = pinned
     }, [pinned])
+    useEffect(() => {
+        isLoadingRef.current = isLoading
+    }, [isLoading])
+    useEffect(() => {
+        exitingRef.current = exiting
+    }, [exiting])
+    useEffect(() => {
+        actionModeRef.current = actionMode
+    }, [actionMode])
+    useEffect(() => {
+        targetLangRef.current = targetLang
+    }, [targetLang])
+
+    const cancelAutoRetry = useCallback(() => {
+        autoRetryDeadlineRef.current = undefined
+        setAutoRetryLeft(undefined)
+    }, [])
+
+    const clearThinking = useCallback(() => {
+        setReasoning('')
+        setThinkingStartedAt(undefined)
+        setThinkingEndedAt(undefined)
+    }, [])
 
     const showSkeleton = useCallback(() => {
         setTranslatedText('')
         setErrorMessage('')
+        setErrorStatus(undefined)
+        clearThinking()
         setIsLoading(true)
-    }, [])
+    }, [clearThinking])
 
     useEffect(() => {
         setupAnalysis()
@@ -98,22 +156,45 @@ export function InlineLookupWindow() {
         void emitTo('translator', 'inline-lookup-ready', {}).catch(() => undefined)
     }, [])
 
-    // Rust shows the popup: cancel any close in flight and replay the entrance.
+    // Rust shows the popup: cancel any close in flight and replay the
+    // entrance - or, pinned and already on screen, refresh in place.
     useEffect(() => {
         let unlisten: UnlistenFn | undefined
-        ;(async () => {
-            unlisten = await listen('inline-lookup-shown', (event: Event<ShownPayload | null>) => {
-                const payload = event.payload ?? {}
-                closeTokenRef.current += 1
-                closingRef.current = false
-                showSeqRef.current = payload.showSeq ?? 0
+        let disposed = false
+        const onShown = (payload: ShownPayload) => {
+            // The same show can arrive twice: as the event and from the
+            // catch-up below.
+            if (payload.showSeq !== undefined && payload.showSeq === showSeqRef.current) return
+            const inPlace = Boolean(payload.inPlace) && !exitingRef.current && !closingRef.current
+            closeTokenRef.current += 1
+            closingRef.current = false
+            showSeqRef.current = payload.showSeq ?? 0
+            if (payload.sourceEditable !== undefined) setSourceEditable(payload.sourceEditable)
+            if (inPlace) {
+                setRefreshTick((n) => n + 1)
+            } else {
                 setPlacement(payload.placement ?? null)
                 setExiting(false)
                 setEnterTick((n) => n + 1)
-                void emitTo('translator', 'inline-lookup-ready', {}).catch(() => undefined)
+            }
+            void emitTo('translator', 'inline-lookup-ready', {}).catch(() => undefined)
+        }
+        ;(async () => {
+            const stop = await listen('inline-lookup-shown', (event: Event<ShownPayload | null>) => {
+                onShown(event.payload ?? {})
             })
+            if (disposed) {
+                stop()
+                return
+            }
+            unlisten = stop
+            // The window was created by the show that is on screen now; its
+            // event went out before this page could listen.
+            const last = await commands.getInlineLookupShown().catch(() => '')
+            if (last && !disposed) onShown(JSON.parse(last) as ShownPayload)
         })()
         return () => {
+            disposed = true
             unlisten?.()
         }
     }, [])
@@ -130,6 +211,10 @@ export function InlineLookupWindow() {
                 setOriginalText(selectedText)
                 if (!sameSource(selectedText, sourceRef.current)) {
                     sourceRef.current = selectedText
+                    heldRef.current = null
+                    stopRequestedRef.current = false
+                    autoRetriedRef.current.clear()
+                    cancelAutoRetry()
                     showSkeleton()
                 }
             })
@@ -137,11 +222,11 @@ export function InlineLookupWindow() {
         return () => {
             unlisten?.()
         }
-    }, [showSkeleton])
+    }, [showSkeleton, cancelAutoRetry])
 
     // Streaming snapshots from the translator. A snapshot is shown only when
-    // it belongs to the source and mode on screen; while the translator still
-    // holds the previous result it keeps the skeleton up.
+    // it belongs to the source, mode and target on screen; while the
+    // translator still holds the previous result it keeps the skeleton up.
     useEffect(() => {
         let unlisten: UnlistenFn | undefined
         ;(async () => {
@@ -151,30 +236,80 @@ export function InlineLookupWindow() {
                 const verdict = acceptSnapshot(payload, {
                     pendingSource: pendingSourceRef.current,
                     pendingMode: pendingModeRef.current,
+                    pendingTarget: pendingTargetRef.current,
                 })
                 if (verdict === 'ignore') return
                 if (payload.originalText !== undefined) pendingSourceRef.current = null
                 if (payload.actionMode !== undefined) pendingModeRef.current = null
+                if (payload.targetLang !== undefined) pendingTargetRef.current = null
                 if (payload.originalText) {
                     sourceRef.current = payload.originalText
                     setOriginalText(payload.originalText)
                 }
                 if (payload.sourceLang) setSourceLang(payload.sourceLang)
-                if (payload.targetLang) setTargetLang(payload.targetLang)
                 if (payload.actionMode) setActionMode(payload.actionMode)
                 if (payload.provider !== undefined) setProvider(payload.provider)
+
+                // A cached result is on screen: keep it while the translator
+                // has not produced anything newer for it.
+                if (heldRef.current) {
+                    const waiting =
+                        verdict === 'pending' || (Boolean(payload.isLoading) && !payload.text && !payload.error)
+                    if (waiting) return
+                    heldRef.current = null
+                }
+
+                if (payload.targetLang) setTargetLang(payload.targetLang)
                 if (verdict === 'pending') {
                     showSkeleton()
                     return
                 }
                 setTranslatedText(payload.text ?? '')
                 setErrorMessage(payload.error ?? '')
+                setErrorStatus(payload.errorStatus)
                 setRenderFormat(payload.renderFormat)
                 setIsWordMode(Boolean(payload.isWordMode))
+                setReasoning(payload.reasoning ?? '')
+                setThinkingStartedAt(payload.thinkingStartedAt)
+                setThinkingEndedAt(payload.thinkingEndedAt)
+                const loading =
+                    payload.isLoading !== undefined ? payload.isLoading : !payload.done && isLoadingRef.current
                 if (payload.isLoading !== undefined) {
                     setIsLoading(payload.isLoading)
                 } else if (payload.done) {
                     setIsLoading(false)
+                }
+
+                const source = payload.runText ?? payload.originalText ?? sourceRef.current
+                const mode = payload.runMode ?? payload.actionMode ?? actionModeRef.current
+                if (!loading && payload.done) {
+                    if (!payload.error && payload.text && !stopRequestedRef.current) {
+                        cacheRef.current.put(source, mode, {
+                            text: payload.text,
+                            sourceLang: payload.sourceLang,
+                            targetLang: payload.targetLang,
+                            renderFormat: payload.renderFormat,
+                            isWordMode: Boolean(payload.isWordMode),
+                            provider: payload.provider,
+                            reasoning: payload.reasoning,
+                            thinkingMs:
+                                payload.thinkingStartedAt && payload.thinkingEndedAt
+                                    ? payload.thinkingEndedAt - payload.thinkingStartedAt
+                                    : undefined,
+                        })
+                    }
+                    if (payload.error && !payload.text) {
+                        const info = classifyInlineError(payload.error, {
+                            status: payload.errorStatus,
+                            online: navigator.onLine,
+                        })
+                        const key = `${normalizeSource(source)}\u0000${mode}`
+                        if (info.kind === 'rate' && info.retryAfterSec && !autoRetriedRef.current.has(key)) {
+                            autoRetriedRef.current.add(key)
+                            autoRetryDeadlineRef.current = Date.now() + info.retryAfterSec * 1000
+                            setAutoRetryLeft(info.retryAfterSec)
+                        }
+                    }
                 }
             })
         })()
@@ -188,6 +323,8 @@ export function InlineLookupWindow() {
         closingRef.current = true
         const token = ++closeTokenRef.current
         const showSeq = showSeqRef.current
+        autoRetryDeadlineRef.current = undefined
+        setAutoRetryLeft(undefined)
         setExiting(true)
         await new Promise((r) => setTimeout(r, EXIT_MS))
         // Re-shown during the exit animation: stay open.
@@ -267,34 +404,145 @@ export function InlineLookupWindow() {
     }, [])
 
     const handleExpand = useCallback(async () => {
-        // The hidden full translator already owns the exact source text, mode, and translation.
-        await commands.showTranslatorWindowCommand()
+        // The hidden full translator already owns the exact source text, mode,
+        // and translation; Rust opens it where the popup is.
+        await commands.expandInlineLookup()
         await handleClose()
     }, [handleClose])
 
     const handleSwitchMode = useCallback(
         (mode: string) => {
+            if (mode === actionModeRef.current && !pendingModeRef.current) return
+            cancelAutoRetry()
+            stopRequestedRef.current = false
             pendingModeRef.current = mode
             // Never wait forever on a translator that did not take the mode.
             window.clearTimeout(pendingModeTimerRef.current)
             pendingModeTimerRef.current = window.setTimeout(() => {
                 pendingModeRef.current = null
-            }, 2000)
+            }, PENDING_TIMEOUT_MS)
             setActionMode(mode)
+            const source = sourceRef.current
+            const cached = cacheRef.current.get(source, mode)
+            if (cached) {
+                heldRef.current = { source, mode }
+                setTranslatedText(cached.text)
+                setErrorMessage('')
+                setErrorStatus(undefined)
+                setIsLoading(false)
+                setRenderFormat(cached.renderFormat)
+                setIsWordMode(cached.isWordMode)
+                if (cached.sourceLang) setSourceLang(cached.sourceLang as LangCode)
+                if (cached.targetLang) setTargetLang(cached.targetLang as LangCode)
+                setReasoning(cached.reasoning ?? '')
+                if (cached.thinkingMs !== undefined) {
+                    setThinkingStartedAt(0)
+                    setThinkingEndedAt(cached.thinkingMs)
+                } else {
+                    setThinkingStartedAt(undefined)
+                    setThinkingEndedAt(undefined)
+                }
+                void emitTo('translator', 'inline-lookup-switch-mode', {
+                    mode,
+                    cached: {
+                        source,
+                        text: cached.text,
+                        targetLang: cached.targetLang,
+                        isWordMode: cached.isWordMode,
+                    },
+                }).catch(console.error)
+                return
+            }
+            heldRef.current = null
             showSkeleton()
             void emitTo('translator', 'inline-lookup-switch-mode', { mode }).catch(console.error)
         },
-        [showSkeleton]
+        [showSkeleton, cancelAutoRetry]
+    )
+
+    const handleSetTargetLang = useCallback(
+        (lang: LangCode) => {
+            if (lang === targetLangRef.current) return
+            cancelAutoRetry()
+            stopRequestedRef.current = false
+            heldRef.current = null
+            cacheRef.current.deleteTargetDependent(sourceRef.current)
+            pendingTargetRef.current = lang
+            window.clearTimeout(pendingTargetTimerRef.current)
+            pendingTargetTimerRef.current = window.setTimeout(() => {
+                pendingTargetRef.current = null
+            }, PENDING_TIMEOUT_MS)
+            setTargetLang(lang)
+            showSkeleton()
+            void emitTo('translator', 'inline-lookup-set-target-lang', { lang }).catch(console.error)
+        },
+        [showSkeleton, cancelAutoRetry]
     )
 
     const handleRetry = useCallback(() => {
+        cancelAutoRetry()
+        stopRequestedRef.current = false
+        heldRef.current = null
+        cacheRef.current.delete(sourceRef.current, actionModeRef.current)
         showSkeleton()
         void emitTo('translator', 'inline-lookup-retry', {}).catch(console.error)
-    }, [showSkeleton])
+    }, [showSkeleton, cancelAutoRetry])
+
+    const handleStop = useCallback(() => {
+        stopRequestedRef.current = true
+        setIsLoading(false)
+        void emitTo('translator', 'inline-lookup-stop', {}).catch(console.error)
+    }, [])
+
+    // The one automatic retry after a rate limit, counted down on screen.
+    useEffect(() => {
+        if (autoRetryLeft === undefined) return
+        const timer = window.setInterval(() => {
+            const deadline = autoRetryDeadlineRef.current
+            if (deadline === undefined) {
+                window.clearInterval(timer)
+                return
+            }
+            const left = Math.ceil((deadline - Date.now()) / 1000)
+            if (left <= 0) {
+                window.clearInterval(timer)
+                autoRetryDeadlineRef.current = undefined
+                setAutoRetryLeft(undefined)
+                handleRetry()
+                return
+            }
+            setAutoRetryLeft(left)
+        }, 250)
+        return () => window.clearInterval(timer)
+    }, [autoRetryLeft === undefined, handleRetry]) // eslint-disable-line react-hooks/exhaustive-deps
 
     const handleOpenSettings = useCallback(() => {
         void emitTo('translator', 'inline-lookup-open-settings', {}).catch(console.error)
     }, [])
+
+    const handleReplace = useCallback(
+        async (text: string) => {
+            if (!text) return
+            // Send the command before the popup hides: a hidden page may be
+            // suspended. Rust hides the popup itself before it pastes.
+            const pending = commands.replaceSourceText(text)
+            handleClose().catch(console.error)
+            try {
+                const result = await pending
+                if (result.status === 'error') console.error('replace failed:', result.error)
+            } catch (e) {
+                console.error(e)
+            }
+        },
+        [handleClose]
+    )
+
+    // A click in the transparent margin around the card is a click outside it.
+    const handleOutsideClick = useCallback(() => {
+        if (!pinnedRef.current) {
+            handleClose().catch(console.error)
+        }
+    }, [handleClose])
 
     return (
         <ErrorBoundary FallbackComponent={ErrorFallback}>
@@ -310,15 +558,27 @@ export function InlineLookupWindow() {
                             provider={provider}
                             isLoading={isLoading}
                             errorMessage={errorMessage}
+                            errorStatus={errorStatus}
                             renderFormat={renderFormat}
                             isWordMode={isWordMode}
+                            reasoning={reasoning}
+                            thinkingStartedAt={thinkingStartedAt}
+                            thinkingEndedAt={thinkingEndedAt}
                             pinned={pinned}
                             exiting={exiting}
                             enterTick={enterTick}
+                            refreshTick={refreshTick}
                             placement={placement}
+                            sourceEditable={sourceEditable}
+                            autoRetryLeft={autoRetryLeft}
+                            onCancelAutoRetry={cancelAutoRetry}
                             onSwitchMode={handleSwitchMode}
+                            onSetTargetLang={handleSetTargetLang}
                             onRetry={handleRetry}
+                            onStop={handleStop}
                             onOpenSettings={handleOpenSettings}
+                            onReplace={(text) => handleReplace(text).catch(console.error)}
+                            onOutsideClick={handleOutsideClick}
                             onTogglePin={() => handleTogglePin().catch(console.error)}
                             onExpand={() => handleExpand().catch(console.error)}
                             onClose={() => handleClose().catch(console.error)}

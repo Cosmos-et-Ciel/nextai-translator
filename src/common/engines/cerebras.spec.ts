@@ -96,4 +96,28 @@ describe('Cerebras', () => {
         expect(onMessage).toHaveBeenCalledWith({ content: '最后一段', role: 'assistant' })
         expect(onFinished).toHaveBeenCalledWith('stop')
     })
+
+    it('reports streamed reasoning separately from the answer', async () => {
+        const engine = new Cerebras()
+        const { req, onMessage, onFinished } = createMessageRequest()
+        const onReasoning = vi.fn()
+        req.onReasoning = onReasoning
+
+        vi.mocked(fetchSSE).mockImplementationOnce(async (_input: string, options: MockFetchSSEOptions) => {
+            await options.onMessage(
+                // eslint-disable-next-line camelcase
+                JSON.stringify({ choices: [{ delta: { reasoning_content: 'Think ', role: 'assistant' } }] })
+            )
+            await options.onMessage(JSON.stringify({ choices: [{ delta: { reasoning: 'more.' } }] }))
+            await options.onMessage(JSON.stringify({ choices: [{ delta: { content: '你好' } }] }))
+            // eslint-disable-next-line camelcase
+            await options.onMessage(JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }))
+        })
+
+        await engine.sendMessage(req)
+
+        expect(onReasoning.mock.calls).toEqual([['Think '], ['more.']])
+        expect(onMessage.mock.calls).toEqual([[{ content: '你好', role: undefined }]])
+        expect(onFinished).toHaveBeenCalledWith('stop')
+    })
 })

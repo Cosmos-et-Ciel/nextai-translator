@@ -106,6 +106,12 @@ export async function getSettings(): Promise<ISettings> {
     if (settings.alwaysShowIcons === undefined || settings.alwaysShowIcons === null) {
         settings.alwaysShowIcons = true
     }
+    if (settings.selectionReadMode !== 'compat') {
+        settings.selectionReadMode = 'smart'
+    }
+    if (settings.inlineAutoCloseAfterCopy === undefined || settings.inlineAutoCloseAfterCopy === null) {
+        settings.inlineAutoCloseAfterCopy = false
+    }
     if (settings.useCompactLookup === undefined || settings.useCompactLookup === null) {
         settings.useCompactLookup = isTauri()
     }

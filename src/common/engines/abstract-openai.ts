@@ -284,6 +284,13 @@ export abstract class AbstractOpenAI extends AbstractEngine {
 
                 if (useResponsesAPI) {
                     const { type } = resp
+                    if (type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') {
+                        const { delta = '' } = resp
+                        if (typeof delta === 'string' && delta) {
+                            req.onReasoning?.(delta)
+                        }
+                        return
+                    }
                     if (type === 'response.output_text.delta') {
                         const { delta = '' } = resp
                         responsesHasStreamedText = true
@@ -348,6 +355,12 @@ export abstract class AbstractOpenAI extends AbstractEngine {
                 // Emit the content first so the last segment is never dropped.
                 if (isChatAPI) {
                     const { content = '', role } = delta ?? {}
+                    // DeepSeek, Qwen, vLLM and most compatible APIs stream the
+                    // reasoning as `reasoning_content`; OpenRouter as `reasoning`.
+                    const reasoning = delta?.reasoning_content ?? delta?.reasoning
+                    if (typeof reasoning === 'string' && reasoning) {
+                        req.onReasoning?.(reasoning)
+                    }
                     if (content) {
                         markFirstToken()
                         await req.onMessage({ content, role })

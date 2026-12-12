@@ -47,6 +47,10 @@ pub struct Config {
     pub hide_the_icon_in_the_dock: Option<bool>,
     pub proxy: Option<ProxyConfig>,
     pub use_compact_lookup: Option<bool>,
+    /// "smart" (UI Automation first, the default) or "compat" (always copy).
+    pub selection_read_mode: Option<String>,
+    /// The inline popup's width the user last chose, in logical pixels.
+    pub inline_lookup_width: Option<f64>,
 }
 
 static CONFIG_CACHE: Mutex<Option<Config>> = Mutex::new(None);

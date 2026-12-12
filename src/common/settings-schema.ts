@@ -133,6 +133,9 @@ const fields = {
     claudeThinking: 'boolean',
     claudeThinkingLevel: oneOf(['low', 'medium', 'high']),
     useCompactLookup: 'boolean',
+    selectionReadMode: oneOf(['smart', 'compat']),
+    inlineAutoCloseAfterCopy: 'boolean',
+    inlineLookupWidth: 'number',
 } satisfies Record<keyof ISettings, Field>
 
 export const settingKeys = Object.keys(fields) as (keyof ISettings)[]

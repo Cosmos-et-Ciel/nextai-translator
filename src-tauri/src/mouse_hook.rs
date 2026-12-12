@@ -32,6 +32,12 @@ struct Orb {
     top: i32,
     size: i32,
     scale: f64,
+    /// Vertical span of the selection the orb belongs to: the popup keeps
+    /// clear of it.
+    sel_top: i32,
+    sel_bottom: i32,
+    /// The selection's control accepts input.
+    editable: bool,
     shown_at: Instant,
     shown_tick: u32,
     foreground: isize,
@@ -71,13 +77,18 @@ static GESTURE: AtomicU64 = AtomicU64::new(0);
 /// Bumped by every orb shown, so a fade-out never hides a newer orb.
 static ORB_EPOCH: AtomicU64 = AtomicU64::new(0);
 static ORB: Mutex<Option<Orb>> = Mutex::new(None);
-static ORB_TEXT: Mutex<String> = Mutex::new(String::new());
+/// The orb's selection. `None`: UI Automation could not read it, so it is
+/// copied only when the orb is clicked.
+static ORB_TEXT: Mutex<Option<String>> = Mutex::new(None);
 static READING: Mutex<()> = Mutex::new(());
 
-const ORB_OFFSET: i32 = 10;
 /// Logical half-height allowed for the text line a selection ended on.
 const LINE_ALLOWANCE: f64 = 14.0;
 const ORB_LOGICAL_SIZE: f64 = 36.0;
+/// Logical distance from the cursor to the orb, sideways and down (or up),
+/// enough to clear the I-beam and the text line under it.
+const ORB_SIDE_OFFSET: f64 = 8.0;
+const ORB_LINE_OFFSET: f64 = 10.0;
 const ORB_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 const ORB_LEAVE_DISTANCE: f64 = 120.0;
 const ORB_FADE: Duration = Duration::from_millis(150);
@@ -234,6 +245,7 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
         DRAG_READ_DELAY
     };
     let gesture = GESTURE.load(Ordering::Acquire);
+    let press = (p.x, p.y);
     std::thread::spawn(move || {
         std::thread::sleep(delay);
         if GESTURE.load(Ordering::Acquire) != gesture {
@@ -243,32 +255,96 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
         if GESTURE.load(Ordering::Acquire) != gesture {
             return;
         }
-        let text = crate::selection::read_selected_text();
-        if text.trim().is_empty() || GESTURE.load(Ordering::Acquire) != gesture {
+        let (text, editable) = if crate::selection::smart_mode() {
+            // UI Automation reads the selection without touching the
+            // clipboard; where it cannot, the copy waits for a click.
+            match crate::selection::probe_selection() {
+                (crate::selection::Probe::Text(text), editable) => (Some(text), editable),
+                (crate::selection::Probe::Empty | crate::selection::Probe::Protected, _) => return,
+                (crate::selection::Probe::Unknown, editable) => (None, editable),
+            }
+        } else {
+            let text = crate::selection::read_selected_text();
+            if text.trim().is_empty() {
+                return;
+            }
+            (Some(text), crate::selection::focus_has_caret())
+        };
+        if GESTURE.load(Ordering::Acquire) != gesture {
             return;
         }
         // The source app is still in front: remember it for "insert".
         crate::insertion::remember_active_window();
         *ORB_TEXT.lock() = text;
-        show_orb(x, y);
+        show_orb(press, (x, y), is_multi_click, editable);
     });
 }
 
-fn show_orb(x: i32, y: i32) {
+/// Where the orb goes for a selection that ended at `release`, in physical
+/// pixels: beside the end of the selection and off its text line - below
+/// and to the right when the selection runs back towards the press, above
+/// and to the left when it was made backwards - kept inside the work area.
+fn orb_origin(
+    press: (i32, i32),
+    release: (i32, i32),
+    multi_click: bool,
+    scale: f64,
+    work: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
+    let size = (ORB_LOGICAL_SIZE * scale).round() as i32;
+    let side = (ORB_SIDE_OFFSET * scale).round() as i32;
+    let off_line = (ORB_LINE_OFFSET * scale).round() as i32;
+    let line = (LINE_ALLOWANCE * scale).round() as i32;
+    let (x, y) = release;
+    let backward =
+        !multi_click && (y < press.1 - line || ((y - press.1).abs() <= line && x < press.0));
+    let below = (x + side, y + off_line);
+    let above = (x - side - size, y - off_line - size);
+    let (mut left, mut top) = if backward { above } else { below };
+    if let Some((work_left, work_top, work_right, work_bottom)) = work {
+        if top + size > work_bottom {
+            top = above.1;
+        } else if top < work_top {
+            top = below.1;
+        }
+        left = left.clamp(work_left, (work_right - size).max(work_left));
+        top = top.clamp(work_top, (work_bottom - size).max(work_top));
+    }
+    (left, top)
+}
+
+fn show_orb(press: (i32, i32), release: (i32, i32), multi_click: bool, editable: bool) {
+    let (x, y) = release;
     let scale = platform::scale_at(x, y);
+    let (left, top) = orb_origin(
+        press,
+        release,
+        multi_click,
+        scale,
+        platform::work_area_at(x, y),
+    );
+    let line = (LINE_ALLOWANCE * scale).round() as i32;
+    let (sel_top, sel_bottom) = if multi_click {
+        (y - line, y + line)
+    } else {
+        (press.1.min(y) - line, press.1.max(y) + line)
+    };
     let epoch = ORB_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
     *ORB.lock() = Some(Orb {
-        left: x + ORB_OFFSET,
-        top: y + ORB_OFFSET,
+        left,
+        top,
         size: (ORB_LOGICAL_SIZE * scale).round() as i32,
         scale,
+        sel_top,
+        sel_bottom,
+        editable,
         shown_at: Instant::now(),
         shown_tick: platform::tick_count(),
         foreground: platform::foreground_window(),
         epoch,
     });
     ORB_VISIBLE.store(true, Ordering::Release);
-    crate::windows::show_thumb(x, y);
+    crate::windows::show_thumb(left, top);
 }
 
 /// Hides the orb with its exit animation.
@@ -298,23 +374,38 @@ pub fn dismiss_orb_now() {
     }
 }
 
-/// Opens the lookup for the orb clicked at (x, y). The selection ended where
-/// the orb was shown from; the popup keeps clear of that line, opening below
-/// the orb or above the selection.
+/// Opens the lookup for the orb clicked at (x, y). The popup keeps clear of
+/// the selection's lines and of the click, opening below or above them.
 fn activate_orb(orb: Orb, x: i32, y: i32) {
-    let text = ORB_TEXT.lock().clone();
+    let text = ORB_TEXT.lock().take();
     dismiss_orb_now();
-    if text.trim().is_empty() {
-        return;
-    }
-    let selection_y = orb.top - ORB_OFFSET;
-    let line = (LINE_ALLOWANCE * orb.scale).round() as i32;
     let anchor = crate::windows::LookupAnchor {
         x,
-        top: selection_y - line,
-        bottom: y.max(selection_y + line),
+        top: orb.sel_top.min(y),
+        bottom: orb.sel_bottom.max(y),
     };
-    crate::windows::open_lookup_with_text(text, Some(anchor));
+    crate::windows::set_source_editable(orb.editable);
+    match text {
+        Some(text) if !text.trim().is_empty() => {
+            crate::windows::open_lookup_with_text(text, Some(anchor));
+        }
+        Some(_) => {}
+        None => {
+            // UI Automation could not read this selection: copy it now. The
+            // orb never took the focus, so Ctrl+C reaches the source app.
+            let foreground = orb.foreground;
+            std::thread::spawn(move || {
+                let _reading = READING.lock();
+                platform::restore_foreground(foreground);
+                let text = crate::selection::read_selected_text();
+                if text.trim().is_empty() {
+                    debug_println!("[orb] nothing to copy");
+                    return;
+                }
+                crate::windows::open_lookup_with_text(text, Some(anchor));
+            });
+        }
+    }
 }
 
 fn orb_housekeeping() {
@@ -349,7 +440,9 @@ fn orb_housekeeping() {
 mod platform {
     use ::windows::core::PCWSTR;
     use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
-    use ::windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    use ::windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use ::windows::Win32::System::SystemInformation::GetTickCount;
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -360,8 +453,9 @@ mod platform {
     };
     use ::windows::Win32::UI::WindowsAndMessaging::{
         GetAncestor, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-        GetWindowThreadProcessId, LoadCursorW, SendMessageTimeoutW, WindowFromPoint, CURSORINFO,
-        GA_ROOT, HTCLIENT, SMTO_ABORTIFHUNG, SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_NCHITTEST,
+        GetWindowThreadProcessId, IsWindow, LoadCursorW, SendMessageTimeoutW, SetForegroundWindow,
+        WindowFromPoint, CURSORINFO, GA_ROOT, HTCLIENT, SMTO_ABORTIFHUNG, SM_CXDOUBLECLK,
+        SM_CYDOUBLECLK, WM_NCHITTEST,
     };
     use once_cell::sync::OnceCell;
 
@@ -487,6 +581,35 @@ mod platform {
         info.flags.0 & CURSOR_SHOWING != 0 && handle != 0 && !non_text.contains(&handle)
     }
 
+    /// The work area (left, top, right, bottom) of the monitor at (x, y).
+    pub fn work_area_at(x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {
+        unsafe {
+            let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return None;
+            }
+            let work = info.rcWork;
+            Some((work.left, work.top, work.right, work.bottom))
+        }
+    }
+
+    /// Gives the focus back to `hwnd` if something else took it.
+    pub fn restore_foreground(hwnd: isize) {
+        if hwnd == 0 || foreground_window() == hwnd {
+            return;
+        }
+        unsafe {
+            let window = HWND(hwnd as _);
+            if IsWindow(Some(window)).as_bool() && SetForegroundWindow(window).as_bool() {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+        }
+    }
+
     pub fn scale_at(x: i32, y: i32) -> f64 {
         unsafe {
             let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
@@ -558,7 +681,74 @@ mod platform {
         1.0
     }
 
+    pub fn work_area_at(_x: i32, _y: i32) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+
+    pub fn restore_foreground(_hwnd: isize) {}
+
     pub fn keyboard_used_since(_since_tick: u32, _last_mouse_tick: u32) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::orb_origin;
+
+    const WORK: Option<(i32, i32, i32, i32)> = Some((0, 0, 1920, 1040));
+
+    #[test]
+    fn forward_selection_puts_the_orb_below_right_of_its_end() {
+        assert_eq!(
+            orb_origin((100, 200), (400, 260), false, 1.0, WORK),
+            (408, 270)
+        );
+        // Scaled with the monitor.
+        assert_eq!(
+            orb_origin((100, 200), (400, 260), false, 2.0, WORK),
+            (416, 280)
+        );
+    }
+
+    #[test]
+    fn backward_selection_puts_the_orb_above_left_of_its_start() {
+        // Dragged upwards.
+        assert_eq!(
+            orb_origin((400, 300), (100, 200), false, 1.0, WORK),
+            (56, 154)
+        );
+        // Dragged leftwards on one line.
+        assert_eq!(
+            orb_origin((400, 200), (100, 202), false, 1.0, WORK),
+            (56, 156)
+        );
+    }
+
+    #[test]
+    fn double_click_puts_the_orb_below_the_word() {
+        assert_eq!(
+            orb_origin((300, 200), (300, 200), true, 1.0, WORK),
+            (308, 210)
+        );
+    }
+
+    #[test]
+    fn the_orb_stays_inside_the_work_area() {
+        // Near the bottom: flipped above the line.
+        assert_eq!(
+            orb_origin((100, 1000), (400, 1030), false, 1.0, WORK),
+            (408, 984)
+        );
+        // Near the right edge: pulled in.
+        assert_eq!(
+            orb_origin((100, 200), (1910, 260), false, 1.0, WORK),
+            (1884, 270)
+        );
+        // Near the top, made backwards: flipped below the line.
+        assert_eq!(
+            orb_origin((400, 300), (100, 20), false, 1.0, WORK),
+            (56, 30)
+        );
     }
 }

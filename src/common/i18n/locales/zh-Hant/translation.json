@@ -277,5 +277,10 @@
     "Model list": "模型清單",
     "Search or enter a model ID": "搜尋或輸入模型 ID",
     "Refresh models": "重新整理模型清單",
-    "Use {{model}}": "使用 {{model}}"
+    "Use {{model}}": "使用 {{model}}",
+    "Close the popup after copying": "複製後自動收起彈窗",
+    "Selection reading": "取詞方式",
+    "Smart": "智慧",
+    "Compatible": "相容",
+    "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "智慧：透過系統輔助功能讀取選取文字，不動剪貼簿；讀不到時，點擊懸浮圖示才複製讀取。相容：一律透過複製讀取選取文字。"
 }

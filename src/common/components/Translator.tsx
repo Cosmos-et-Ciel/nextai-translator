@@ -1142,6 +1142,23 @@ function InnerTranslator(props: IInnerTranslatorProps) {
     // is still the previous result; the inline popup uses this to tell them apart.
     const [resultSourceText, setResultSourceText] = useState('')
     const [resultMode, setResultMode] = useState<string | undefined>()
+    const [resultTarget, setResultTarget] = useState<string | undefined>()
+    // Reasoning ("thinking") streamed by the model before its answer, shown by
+    // the inline popup. Wall-clock times, so the popup can tick the duration.
+    const [reasoningText, setReasoningText] = useState('')
+    const [thinkingStartedAt, setThinkingStartedAt] = useState<number | undefined>()
+    const [thinkingEndedAt, setThinkingEndedAt] = useState<number | undefined>()
+    // The HTTP status of the failed request (>= 400), for error classification.
+    const [errorStatus, setErrorStatus] = useState<number | undefined>()
+    // A finished result the inline popup already holds for the next run: the
+    // run shows it instead of asking the model again.
+    const popupRestoreRef = useRef<{
+        source: string
+        mode: string
+        targetLang?: string
+        text: string
+        isWordMode: boolean
+    } | null>(null)
     const [translatedLines, setTranslatedLines] = useState<string[]>([])
     const [speakingOutputRange, setSpeakingOutputRange] = useState<[number, number]>()
     const [isWordMode, setIsWordMode] = useState(false)
@@ -1203,7 +1220,34 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         }
     }, [])
 
+    const reasoningBufferRef = useRef('')
+    const reasoningFlushTimerRef = useRef<number | null>(null)
+    const thinkingStartedRef = useRef<number | undefined>()
+    const thinkingEndedRef = useRef(false)
+    const resetReasoning = useCallback(() => {
+        reasoningBufferRef.current = ''
+        if (reasoningFlushTimerRef.current !== null) {
+            window.clearTimeout(reasoningFlushTimerRef.current)
+            reasoningFlushTimerRef.current = null
+        }
+        thinkingStartedRef.current = undefined
+        thinkingEndedRef.current = false
+        setReasoningText('')
+        setThinkingStartedAt(undefined)
+        setThinkingEndedAt(undefined)
+    }, [])
+    const endThinking = useCallback(() => {
+        if (thinkingStartedRef.current === undefined || thinkingEndedRef.current) {
+            return
+        }
+        thinkingEndedRef.current = true
+        setThinkingEndedAt(Date.now())
+    }, [])
+
     const targetLangRef = useRef<LangCode | undefined>(undefined)
+    // The popup's target language outside polishing (which writes in the
+    // source language), so switching back from it keeps the user's choice.
+    const popupTargetRef = useRef<LangCode | undefined>(undefined)
 
     const getTranslateDeps = useCallback(
         async function (text: string, action: Action): Promise<typeof translateDeps> {
@@ -1342,11 +1386,17 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         runMode?: string
         renderFormat?: string
         isWordMode: boolean
+        runTarget?: string
+        reasoning: string
+        thinkingStartedAt?: number
+        thinkingEndedAt?: number
+        errorStatus?: number
     }>({
         text: '',
         originalText: '',
         runText: '',
         isWordMode: false,
+        reasoning: '',
         actionMode: 'translate',
         actionName: 'Translate',
         provider: '',
@@ -1381,6 +1431,11 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             runMode: resultMode,
             renderFormat: activateAction?.outputRenderingFormat,
             isWordMode,
+            runTarget: resultTarget,
+            reasoning: reasoningText,
+            thinkingStartedAt,
+            thinkingEndedAt,
+            errorStatus,
         }
         inlineLookupSnapshotRef.current = payload
         import('@tauri-apps/api/event').then(({ emitTo }) => {
@@ -1402,7 +1457,12 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         settings.provider,
         resultSourceText,
         resultMode,
+        resultTarget,
         isWordMode,
+        reasoningText,
+        thinkingStartedAt,
+        thinkingEndedAt,
+        errorStatus,
     ])
 
     // Bidirectional control bridge from the minimalist floating lookup popup
@@ -1415,15 +1475,35 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             const u1 = await listen('inline-lookup-ready', () => {
                 void emitTo('inline_lookup', 'translated-text-chunk', inlineLookupSnapshotRef.current)
             })
-            const u2 = await listen<{ mode: string }>('inline-lookup-switch-mode', ({ payload }) => {
+            const u2 = await listen<{
+                mode: string
+                cached?: { source: string; text: string; targetLang?: string; isWordMode?: boolean }
+            }>('inline-lookup-switch-mode', ({ payload }) => {
                 const mode = payload?.mode
                 if (!mode || !actions) return
                 const matched = actions.find((a) => a.mode === mode)
                 if (!matched) return
+                const cached = payload.cached
+                popupRestoreRef.current = cached
+                    ? {
+                          source: cached.source,
+                          mode,
+                          targetLang: cached.targetLang,
+                          text: cached.text,
+                          isWordMode: Boolean(cached.isWordMode),
+                      }
+                    : null
                 skipNextTranslateRef.current = false
                 setActivateAction(matched)
                 if (matched.mode === 'polishing') {
+                    // Polishing writes in the source language; remember the
+                    // target to come back to.
+                    const current = targetLangRef.current
+                    if (current && current !== sourceLang) popupTargetRef.current = current
                     setTargetLang(sourceLang)
+                } else {
+                    const target = (cached?.targetLang as LangCode | undefined) ?? popupTargetRef.current
+                    if (target) setTargetLang(target)
                 }
             })
             const u3 = await listen('inline-lookup-retry', () => {
@@ -1442,20 +1522,37 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                     console.error(e)
                 }
             })
+            const u5 = await listen('inline-lookup-stop', () => {
+                translateControllerRef.current?.abort('stop')
+                resetStreamBuffer()
+                stopLoading()
+                setActionStr('Stopped')
+            })
+            const u6 = await listen<{ lang: LangCode }>('inline-lookup-set-target-lang', ({ payload }) => {
+                const lang = payload?.lang
+                if (!lang) return
+                stopAutomaticallyChangeTargetLang.current = true
+                skipNextTranslateRef.current = false
+                popupTargetRef.current = lang
+                setTargetLang(lang)
+                setTranslateDeps((v) => ({ ...v, targetLang: lang }))
+            })
             if (cancelled) {
                 u1()
                 u2()
                 u3()
                 u4()
+                u5()
+                u6()
             } else {
-                unlisteners.push(u1, u2, u3, u4)
+                unlisteners.push(u1, u2, u3, u4, u5, u6)
             }
         })()
         return () => {
             cancelled = true
             unlisteners.forEach((fn) => fn())
         }
-    }, [actions, sourceLang, forceTranslate, setShowSettings])
+    }, [actions, sourceLang, forceTranslate, setShowSettings, resetStreamBuffer, stopLoading])
 
     useEffect(() => {
         if (!activateAction) {
@@ -1691,7 +1788,10 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 setTranslatedText('')
                 setResultSourceText(text)
                 setResultMode(action.mode)
+                setResultTarget(targetLang)
                 setErrorMessage('')
+                setErrorStatus(undefined)
+                resetReasoning()
                 startLoading()
             }
             const afterTranslate = (reason: string) => {
@@ -1722,6 +1822,22 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 }
             }
             beforeTranslate()
+            const restore = popupRestoreRef.current
+            popupRestoreRef.current = null
+            if (
+                restore &&
+                restore.mode === action.mode &&
+                restore.targetLang === targetLang &&
+                restore.source.replace(/\r\n?/g, '\n').trim() === text.replace(/\r\n?/g, '\n').trim()
+            ) {
+                // The popup already shows this finished result: take it over
+                // instead of paying for the same answer again.
+                afterTranslate('stop')
+                setIsWordMode(restore.isWordMode)
+                setTranslatedText(restore.text)
+                finishTrace('popup-restore')
+                return
+            }
             const cachedKey = `translate:${translateDeps.provider ?? ''}:${translateDeps.engineModel ?? ''}:${
                 action.id
             }:${action.rolePrompt}:${action.commandPrompt}:${
@@ -1748,11 +1864,38 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                     detectTo: targetLang,
                     onStatusCode: (statusCode) => {
                         setIsNotLogin(statusCode === 401 || statusCode === 403 || statusCode === 422)
+                        if (statusCode >= 400) {
+                            setErrorStatus(statusCode)
+                        }
+                    },
+                    onReasoning: (content) => {
+                        if (!content || signal.aborted || thinkingEndedRef.current) {
+                            return
+                        }
+                        if (thinkingStartedRef.current === undefined) {
+                            const now = Date.now()
+                            thinkingStartedRef.current = now
+                            setThinkingStartedAt(now)
+                        }
+                        reasoningBufferRef.current += content
+                        if (reasoningFlushTimerRef.current !== null) {
+                            return
+                        }
+                        reasoningFlushTimerRef.current = window.setTimeout(() => {
+                            reasoningFlushTimerRef.current = null
+                            if (signal.aborted) {
+                                return
+                            }
+                            const chunk = reasoningBufferRef.current
+                            reasoningBufferRef.current = ''
+                            setReasoningText((prev) => prev + chunk)
+                        }, 150)
                     },
                     onMessage: async (message) => {
                         if (!message.content) {
                             return
                         }
+                        endThinking()
                         setIsWordMode(message.isWordMode)
                         if (message.isFullText) {
                             resetStreamBuffer()
@@ -1786,6 +1929,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                     onFinish: (reason) => {
                         const pending = streamBufferRef.current
                         resetStreamBuffer()
+                        endThinking()
                         afterTranslate(reason)
                         setTranslatedText((translatedText) => {
                             const result = translatedText + pending
@@ -1796,6 +1940,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                         finishTrace(reason)
                     },
                     onError: (error) => {
+                        endThinking()
                         setActionStr('Error')
                         setErrorMessage(error)
                     },
@@ -1821,7 +1966,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 }
             }
         },
-        [translateDeps, translationFlag, startLoading, stopLoading, t]
+        [translateDeps, translationFlag, startLoading, stopLoading, resetReasoning, endThinking, t]
     )
 
     const translateControllerRef = useRef<AbortController | null>(null)
@@ -1850,6 +1995,9 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             setTranslatedText(item.translatedText)
             setResultSourceText(item.text)
             setResultMode(matchedAction?.mode ?? item.actionMode)
+            setResultTarget(item.targetLang)
+            resetReasoning()
+            setErrorStatus(undefined)
             setActionStr('')
             setErrorMessage('')
             setShowWordbookButtons(false)
@@ -1874,7 +2022,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             skipNextTranslateRef.current = JSON.stringify(prev) !== JSON.stringify(next)
             setTranslateDeps(next)
         },
-        [actions, settings.provider, setActivateAction]
+        [actions, settings.provider, setActivateAction, resetReasoning]
     )
 
     useEffect(() => {
@@ -2000,6 +2148,9 @@ function InnerTranslator(props: IInnerTranslatorProps) {
             setTranslatedText(entry.translatedText)
             setResultSourceText(entry.text)
             setResultMode(matchedAction?.mode ?? entry.actionMode)
+            setResultTarget(entry.targetLang)
+            resetReasoning()
+            setErrorStatus(undefined)
             setIsWordMode(entry.isWordMode)
             setActionStr('')
             setErrorMessage('')
@@ -2028,7 +2179,7 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                 forceTranslate()
             }
         },
-        [actions, setActivateAction, stopLoading, forceTranslate]
+        [actions, setActivateAction, stopLoading, forceTranslate, resetReasoning]
     )
 
     const goBack = useCallback(() => {

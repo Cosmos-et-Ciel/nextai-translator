@@ -216,6 +216,29 @@ function LanguageDetectionEngineSelector({ value, onChange, onBlur }: ILanguageD
     )
 }
 
+interface ISelectionReadModeSelectorProps {
+    value?: 'smart' | 'compat'
+    onChange?: (value: 'smart' | 'compat') => void
+    onBlur?: () => void
+}
+
+function SelectionReadModeSelector({ value, onChange, onBlur }: ISelectionReadModeSelectorProps) {
+    const { t } = useTranslation()
+
+    return (
+        <SegmentedControl<'smart' | 'compat'>
+            aria-label={t('Selection reading')}
+            value={value ?? 'smart'}
+            onChange={onChange}
+            onBlur={onBlur}
+            options={[
+                { label: t('Smart'), id: 'smart' },
+                { label: t('Compatible'), id: 'compat' },
+            ]}
+        />
+    )
+}
+
 interface IMiniMaxAPIURLSelectorProps {
     value?: string
     onChange?: (value: string) => void
@@ -3755,6 +3778,26 @@ export function InnerSettings({
                             >
                                 <UseCompactLookupCheckbox onBlur={onBlur} />
                             </FormItem>
+                            {isTauri && (
+                                <FormItem
+                                    compact
+                                    name='inlineAutoCloseAfterCopy'
+                                    label={t('Close the popup after copying')}
+                                >
+                                    <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
+                                    name='selectionReadMode'
+                                    label={t('Selection reading')}
+                                    caption={t(
+                                        'Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.'
+                                    )}
+                                >
+                                    <SelectionReadModeSelector onBlur={onBlur} />
+                                </FormItem>
+                            )}
                         </SettingsGroup>
                         <PerActionModelConfig settings={values} hidden={activeTab !== 'general'} />
                         <SettingsGroup title={t('Desktop behavior')} hidden={!isDesktopApp || activeTab !== 'general'}>

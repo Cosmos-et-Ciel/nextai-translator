@@ -11,6 +11,27 @@
 //!   sync, so restoring does not add a duplicate Win+V entry. The entry the
 //!   target app itself writes for the copy still reaches the history.
 
+/// What a look at the selection without the clipboard found.
+pub enum Probe {
+    /// The selected text.
+    Text(String),
+    /// The focused control answered: nothing is selected.
+    Empty,
+    /// A password field: never read, by any means.
+    Protected,
+    /// The focused control cannot tell; only a copy can.
+    Unknown,
+}
+
+/// The user chose "smart" selection reading (UI Automation first), the default.
+pub fn smart_mode() -> bool {
+    crate::config::get_config()
+        .ok()
+        .and_then(|c| c.selection_read_mode)
+        .map(|mode| mode != "compat")
+        .unwrap_or(true)
+}
+
 #[cfg(target_os = "windows")]
 pub fn read_selected_text() -> String {
     win::read_selected_text()
@@ -19,6 +40,61 @@ pub fn read_selected_text() -> String {
 #[cfg(not(target_os = "windows"))]
 pub fn read_selected_text() -> String {
     get_selected_text::get_selected_text().unwrap_or_default()
+}
+
+/// Reads the selection without the clipboard where the app allows it. Also
+/// tells whether the focused control accepts input (for "替换").
+#[cfg(target_os = "windows")]
+pub fn probe_selection() -> (Probe, bool) {
+    uia::probe()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn probe_selection() -> (Probe, bool) {
+    (Probe::Unknown, false)
+}
+
+/// Whether the focused control of the foreground app accepts input, judged
+/// without UI Automation: it shows a text caret.
+#[cfg(target_os = "windows")]
+pub fn focus_has_caret() -> bool {
+    uia::focus_has_caret()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn focus_has_caret() -> bool {
+    false
+}
+
+/// The selection and whether its control is editable, for an explicit
+/// request (the hotkey): UI Automation first in smart mode, then the copy -
+/// also when UI Automation saw no selection, since the user says there is one.
+pub fn read_selection() -> (String, bool) {
+    if smart_mode() {
+        let (probe, editable) = probe_selection();
+        return match probe {
+            Probe::Text(text) => (text, editable),
+            Probe::Protected => (String::new(), false),
+            Probe::Empty | Probe::Unknown => (read_selected_text(), editable || focus_has_caret()),
+        };
+    }
+    let editable = focus_has_caret();
+    (read_selected_text(), editable)
+}
+
+/// Pastes `text` into the focused control, then puts the clipboard back as
+/// it was. The pasted text itself stays out of clipboard history.
+#[cfg(target_os = "windows")]
+pub fn paste_text(text: &str) -> Result<(), String> {
+    win::paste_text(text)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn paste_text(text: &str) -> Result<(), String> {
+    use enigo::{Enigo, Keyboard, Settings};
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
+    let _input_lock = crate::utils::INPUT_LOCK.lock();
+    enigo.text(text).map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -41,7 +117,7 @@ mod win {
         GetAsyncKeyState, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
         KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_C, VK_CONTROL,
         VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
-        VK_RWIN,
+        VK_RWIN, VK_V,
     };
 
     const CF_BITMAP: u32 = 2;
@@ -64,6 +140,9 @@ mod win {
     const SNAPSHOT_TOTAL_LIMIT: usize = 64 * 1024 * 1024;
     /// How long the target app gets to answer Ctrl+C.
     const COPY_TIMEOUT: Duration = Duration::from_millis(450);
+    /// How long the target app gets to read the clipboard after Ctrl+V.
+    /// Browsers and Electron apps read it asynchronously.
+    const PASTE_SETTLE: Duration = Duration::from_millis(350);
     /// An unassigned virtual key: pressing it while Alt or Win is down keeps
     /// their synthetic release from opening the menu bar or the Start menu.
     const VK_MENU_MASK: u16 = 0xE8;
@@ -202,6 +281,24 @@ mod win {
         true
     }
 
+    /// Keeps what was just put on the clipboard out of Win+V history and
+    /// cloud sync. The clipboard must be open.
+    unsafe fn mark_excluded_from_history() {
+        let exclude = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
+        let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
+        let cloud = RegisterClipboardFormatW(w!("CanUploadToCloudClipboard"));
+        let zero = 0u32.to_ne_bytes();
+        if exclude != 0 {
+            set_bytes(exclude, &zero);
+        }
+        if history != 0 {
+            set_bytes(history, &zero);
+        }
+        if cloud != 0 {
+            set_bytes(cloud, &zero);
+        }
+    }
+
     fn restore_snapshot(mut snapshot: Snapshot) {
         let Some(_guard) = open_clipboard(Duration::from_millis(600)) else {
             return;
@@ -225,21 +322,25 @@ mod win {
             }
             // Putting the user's own content back must not add a second
             // clipboard-history entry or sync it to the cloud again.
-            let exclude =
-                RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
-            let history = RegisterClipboardFormatW(w!("CanIncludeInClipboardHistory"));
-            let cloud = RegisterClipboardFormatW(w!("CanUploadToCloudClipboard"));
-            let zero = 0u32.to_ne_bytes();
-            if exclude != 0 {
-                set_bytes(exclude, &zero);
-            }
-            if history != 0 {
-                set_bytes(history, &zero);
-            }
-            if cloud != 0 {
-                set_bytes(cloud, &zero);
-            }
+            mark_excluded_from_history();
         }
+    }
+
+    fn write_clipboard_text(text: &str) -> bool {
+        let Some(_guard) = open_clipboard(Duration::from_millis(300)) else {
+            return false;
+        };
+        let mut units: Vec<u16> = text.encode_utf16().collect();
+        units.push(0);
+        let bytes: Vec<u8> = units.iter().flat_map(|unit| unit.to_ne_bytes()).collect();
+        unsafe {
+            let _ = EmptyClipboard();
+            if !set_bytes(CF_UNICODETEXT, &bytes) {
+                return false;
+            }
+            mark_excluded_from_history();
+        }
+        true
     }
 
     fn read_clipboard_text() -> String {
@@ -292,6 +393,10 @@ mod win {
     }
 
     fn send_copy_chord() {
+        send_ctrl_chord(VK_C.0);
+    }
+
+    fn send_ctrl_chord(key: u16) {
         let mut inputs = Vec::with_capacity(16);
         // A hotkey's modifiers may still be held; Ctrl+C must reach the app
         // as plain Ctrl+C, not Ctrl+Shift+C or Alt+Ctrl+C.
@@ -315,8 +420,8 @@ mod win {
             }
         }
         inputs.push(key_input(VK_CONTROL.0, false));
-        inputs.push(key_input(VK_C.0, false));
-        inputs.push(key_input(VK_C.0, true));
+        inputs.push(key_input(key, false));
+        inputs.push(key_input(key, true));
         inputs.push(key_input(VK_CONTROL.0, true));
         unsafe {
             SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
@@ -351,5 +456,142 @@ mod win {
         let text = read_clipboard_text();
         restore_snapshot(snapshot);
         text
+    }
+
+    pub fn paste_text(text: &str) -> Result<(), String> {
+        let _input_guard = crate::utils::INPUT_LOCK.lock();
+        let Some(snapshot) = capture_snapshot() else {
+            return Err("the clipboard is busy".to_string());
+        };
+        if !write_clipboard_text(text) {
+            restore_snapshot(snapshot);
+            return Err("cannot write the clipboard".to_string());
+        }
+        send_ctrl_chord(VK_V.0);
+        thread::sleep(PASTE_SETTLE);
+        restore_snapshot(snapshot);
+        Ok(())
+    }
+}
+
+/// Reading the selection through UI Automation: the focused element's text
+/// pattern knows the selection, without a copy.
+#[cfg(target_os = "windows")]
+mod uia {
+    use ::windows::core::Interface;
+    use ::windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use ::windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomation2, IUIAutomationElement,
+        IUIAutomationTextPattern, IUIAutomationValuePattern, UIA_TextPatternId, UIA_ValuePatternId,
+    };
+    use ::windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+
+    use super::Probe;
+
+    /// Hung or slow apps (a browser building its accessibility tree the
+    /// first time) must not hold the lookup up for long.
+    const CONNECTION_TIMEOUT_MS: u32 = 600;
+    const TRANSACTION_TIMEOUT_MS: u32 = 400;
+    /// Longer selections are read up to this many UTF-16 units.
+    const MAX_TEXT_UNITS: i32 = 200_000;
+
+    struct ComScope(bool);
+
+    impl Drop for ComScope {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
+            }
+        }
+    }
+
+    pub fn focus_has_caret() -> bool {
+        unsafe {
+            let foreground = GetForegroundWindow();
+            if foreground.0.is_null() {
+                return false;
+            }
+            let thread = GetWindowThreadProcessId(foreground, None);
+            let mut info = GUITHREADINFO {
+                cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+                ..Default::default()
+            };
+            GetGUIThreadInfo(thread, &mut info).is_ok() && !info.hwndCaret.0.is_null()
+        }
+    }
+
+    fn editable(element: &IUIAutomationElement) -> Option<bool> {
+        unsafe {
+            let pattern = element
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .ok()?;
+            pattern
+                .CurrentIsReadOnly()
+                .ok()
+                .map(|read_only| !read_only.as_bool())
+        }
+    }
+
+    fn selection_text(element: &IUIAutomationElement) -> Option<String> {
+        unsafe {
+            let pattern = element
+                .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .ok()?;
+            let ranges = pattern.GetSelection().ok()?;
+            let count = ranges.Length().ok()?;
+            let mut text = String::new();
+            for index in 0..count {
+                let Ok(range) = ranges.GetElement(index) else {
+                    continue;
+                };
+                if let Ok(part) = range.GetText(MAX_TEXT_UNITS) {
+                    let part = part.to_string();
+                    if !text.is_empty() && !part.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(&part);
+                }
+            }
+            Some(text)
+        }
+    }
+
+    pub fn probe() -> (Probe, bool) {
+        let caret = focus_has_caret();
+        unsafe {
+            let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let _scope = ComScope(initialized);
+            let automation: IUIAutomation =
+                match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+                    Ok(automation) => automation,
+                    Err(_) => return (Probe::Unknown, caret),
+                };
+            if let Ok(automation2) = automation.cast::<IUIAutomation2>() {
+                let _ = automation2.SetConnectionTimeout(CONNECTION_TIMEOUT_MS);
+                let _ = automation2.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS);
+            }
+            let Ok(element) = automation.GetFocusedElement() else {
+                return (Probe::Unknown, caret);
+            };
+            if element
+                .CurrentIsPassword()
+                .map(|password| password.as_bool())
+                .unwrap_or(false)
+            {
+                // Never read a password field, by any means.
+                return (Probe::Protected, false);
+            }
+            let editable = editable(&element).unwrap_or(caret);
+            match selection_text(&element) {
+                Some(text) if !text.trim().is_empty() => (Probe::Text(text), editable),
+                Some(_) => (Probe::Empty, editable),
+                None => (Probe::Unknown, editable),
+            }
+        }
     }
 }
