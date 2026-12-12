@@ -161,7 +161,12 @@ pub async fn show_translator_window_with_selected_text_command() {
             let (ww, wh) = (work.size.width as i32, work.size.height as i32);
             let on_screen =
                 x >= wx && x < wx + ww && bottom > wy && top < wy + wh && bottom - top < wh / 2;
-            on_screen.then_some(LookupAnchor { x, top, bottom })
+            on_screen.then_some(LookupAnchor {
+                x,
+                top,
+                bottom,
+                origin: None,
+            })
         });
         open_compact_lookup_at(selected_text, anchor);
         return;
@@ -251,41 +256,94 @@ pub fn close_thumb() {
     }
 }
 
-/// Shows the orb with its top-left corner at (x, y), in physical pixels. It
+/// Logical size of the orb's window: the disc in its middle plus room for
+/// its shadow and animations, so nothing is cut off at the window's edge.
+pub const THUMB_WINDOW_LOGICAL_SIZE: f64 = 72.0;
+
+/// The orb window's HWND, so the mouse hook's worker can switch its hit
+/// testing without a round trip to the main thread. 0: not created yet.
+#[cfg(target_os = "windows")]
+static THUMB_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Shows the orb's window at (x, y), `size` square, in physical pixels. It
 /// never takes the focus: the app the text was selected in keeps it, so a
-/// copy the orb needs later still reaches that app.
-pub fn show_thumb(x: i32, y: i32) {
+/// copy the orb needs later still reaches that app. `from` points from the
+/// orb back to the cursor (-1, 0 or 1 per axis), for its entrance.
+pub fn show_thumb(x: i32, y: i32, size: i32, from: (i32, i32)) {
     let window = get_thumb_window(x, y);
     set_webview_visibility(&window, true);
     #[cfg(target_os = "windows")]
     {
         use windows::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SW_SHOWNOACTIVATE,
+            SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
         };
         if let Ok(hwnd) = window.hwnd() {
+            let raw = hwnd.0 as isize;
+            THUMB_HWND.store(raw, Ordering::Release);
+            // Tauri rewrites the extended styles when it hides the window.
+            apply_thumb_ex_style(raw, false);
             let hwnd = windows::Win32::Foundation::HWND(hwnd.0);
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
+                // Exact physical bounds: the disc sits in the middle, where
+                // the mouse hook expects it, on a monitor of any DPI.
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, size, size, SWP_NOACTIVATE);
             }
         } else {
             window.show().unwrap();
         }
     }
     #[cfg(not(target_os = "windows"))]
-    window.show().unwrap();
+    {
+        let _ = size;
+        window.show().unwrap();
+    }
     nudge_webview_visibility(&window);
     if let Some(handle) = APP_HANDLE.get() {
-        let _ = handle.emit_to(THUMB_WIN_NAME, "thumb-shown", ());
+        let _ = handle.emit_to(
+            THUMB_WIN_NAME,
+            "thumb-shown",
+            json!({ "fromX": from.0, "fromY": from.1 }),
+        );
+    }
+}
+
+/// Only the orb's disc takes clicks: the rest of its window lets them
+/// through to the app underneath. The mouse hook makes the window hit
+/// testable while the cursor is over the disc.
+pub fn set_thumb_hit_testable(hit_testable: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = THUMB_HWND.load(Ordering::Acquire);
+        if raw != 0 {
+            apply_thumb_ex_style(raw, hit_testable);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = hit_testable;
+}
+
+/// Never activated, no taskbar button, and - unless `hit_testable` -
+/// transparent to the mouse (`WS_EX_LAYERED | WS_EX_TRANSPARENT`; the
+/// WebView still renders in a layered window without layered attributes).
+#[cfg(target_os = "windows")]
+fn apply_thumb_ex_style(raw: isize, hit_testable: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    };
+    let hwnd = windows::Win32::Foundation::HWND(raw as *mut core::ffi::c_void);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let mut next = ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0 | WS_EX_LAYERED.0) as isize;
+        if hit_testable {
+            next &= !(WS_EX_TRANSPARENT.0 as isize);
+        } else {
+            next |= WS_EX_TRANSPARENT.0 as isize;
+        }
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+        }
     }
 }
 
@@ -308,9 +366,7 @@ pub fn get_thumb_window(x: i32, y: i32) -> tauri::WebviewWindow {
             )
             .fullscreen(false)
             .focused(false)
-            .inner_size(36.0, 36.0)
-            .min_inner_size(36.0, 36.0)
-            .max_inner_size(36.0, 36.0)
+            .inner_size(THUMB_WINDOW_LOGICAL_SIZE, THUMB_WINDOW_LOGICAL_SIZE)
             .visible(false)
             .resizable(false)
             .skip_taskbar(true)
@@ -349,8 +405,8 @@ pub fn get_thumb_window(x: i32, y: i32) -> tauri::WebviewWindow {
                 }
                 window
                     .set_size(tauri::LogicalSize {
-                        width: 36.0,
-                        height: 36.0,
+                        width: THUMB_WINDOW_LOGICAL_SIZE,
+                        height: THUMB_WINDOW_LOGICAL_SIZE,
                     })
                     .unwrap();
             }
@@ -1227,6 +1283,9 @@ pub struct LookupAnchor {
     pub x: i32,
     pub top: i32,
     pub bottom: i32,
+    /// Where the popup unfolds from (the orb's centre). `None`: from the
+    /// anchor's edge the popup opens against.
+    pub origin: Option<(i32, i32)>,
 }
 
 /// Set by the caller that knows where the selection is (the orb), taken by
@@ -1239,6 +1298,10 @@ static PENDING_ANCHOR: std::sync::Mutex<Option<LookupAnchor>> = std::sync::Mutex
 #[serde(rename_all = "camelCase")]
 struct InlinePlacement {
     placement: &'static str,
+    /// Where the popup unfolds from: from the window's left, and from its
+    /// top (below) or bottom (above), downwards positive.
+    origin_x: i32,
+    origin_y: i32,
     anchor_x: i32,
     anchor_top: i32,
     anchor_bottom: i32,
@@ -1352,6 +1415,7 @@ fn place_inline_lookup_window(window: &tauri::WebviewWindow) -> Option<InlinePla
             x,
             top: y - line,
             bottom: y + line,
+            origin: None,
         }
     });
     let work = monitor.work_area();
@@ -1380,8 +1444,26 @@ fn place_inline_lookup_window(window: &tauri::WebviewWindow) -> Option<InlinePla
         )
     };
     set_window_bounds(window, x, y, width, height);
+    // The popup unfolds from the orb, or from the selection's edge it opens
+    // against. Relative to the window's left and to its anchored edge (the
+    // top when below, the bottom when above), which stays put as it grows.
+    let (origin_x, origin_y) = anchor.origin.unwrap_or((
+        anchor.x,
+        if placement == "below" {
+            anchor.bottom
+        } else {
+            anchor.top
+        },
+    ));
+    let origin_y = if placement == "below" {
+        origin_y - y
+    } else {
+        origin_y - (y + height)
+    };
     Some(InlinePlacement {
         placement,
+        origin_x: origin_x - x,
+        origin_y,
         anchor_x: anchor.x,
         anchor_top: anchor.top,
         anchor_bottom: anchor.bottom,

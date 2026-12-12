@@ -150,6 +150,10 @@ const useStyles = createUseStyles({
             MozOsxFontSmoothing: 'grayscale',
         }
     },
+    // The reveal from the orb runs as a Web Animation instead.
+    'cardRevealing': {
+        animation: 'none !important',
+    },
     'cardExiting': {
         animation: '$cardExit 130ms cubic-bezier(0.4, 0, 1, 1) forwards !important',
     },
@@ -1090,6 +1094,35 @@ export interface InlinePlacement {
     workWidth: number
     workHeight: number
     scale: number
+    /** Where the popup unfolds from (the orb): physical pixels from the window's left. */
+    originX?: number
+    /** ...and from its top when placed below, from its bottom when above; downwards positive. */
+    originY?: number
+}
+
+/** The transparent margin around the card (the frame's padding), in CSS pixels. */
+const FRAME_PADDING = 12
+/** The orb's radius: the reveal starts as large as the disc it replaces. */
+const REVEAL_START_RADIUS = 16
+const REVEAL_DURATION = 460
+const REVEAL_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)'
+
+/**
+ * Where the card unfolds from, in its own CSS pixels: x from its left, y
+ * from its top, or (`fromBottom`) downwards from its bottom edge.
+ */
+export function revealOrigin(placement: InlinePlacement | null): { x: number; y: number; fromBottom: boolean } | null {
+    if (!placement || placement.originX === undefined || placement.originY === undefined) return null
+    const scale = placement.scale > 0 ? placement.scale : 1
+    const x = placement.originX / scale - FRAME_PADDING
+    const y = placement.originY / scale
+    return placement.placement === 'above'
+        ? { x, y: y + FRAME_PADDING, fromBottom: true }
+        : { x, y: y - FRAME_PADDING, fromBottom: false }
+}
+
+function prefersReducedMotion() {
+    return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
 }
 
 const MIN_WIDTH = 340
@@ -1193,6 +1226,7 @@ export function InlineLookup({
     const isDesktop = isDesktopApp()
 
     const frameRef = useRef<HTMLDivElement>(null)
+    const cardRef = useRef<HTMLDivElement>(null)
     const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({})
     const [indicatorStyle, setIndicatorStyle] = useState<{ left: number; width: number; ready: boolean }>({
         left: 0,
@@ -1424,8 +1458,57 @@ export function InlineLookup({
                   gap: placement.gap,
               }
             : null
+        // Placed above, the card sits on the window's bottom edge from its
+        // first frame, where the reveal expects it.
+        const nextAlignBottom = placement?.placement === 'above'
+        alignBottomRef.current = nextAlignBottom
+        setAlignBottom(nextAlignBottom)
         scheduleFitRef.current()
     }, [placement, enterTick])
+
+    // Every show unfolds the card from the orb (or the selection's edge): a
+    // circle growing from that point, the card scaling up from it, and its
+    // rows easing in one after another.
+    const reveal = useMemo(() => (prefersReducedMotion() ? null : revealOrigin(placement)), [placement])
+    useLayoutEffect(() => {
+        const card = cardRef.current
+        if (!card || enterTick === 0 || !reveal || typeof card.animate !== 'function') return
+        const width = card.offsetWidth
+        const height = card.offsetHeight
+        const y = reveal.fromBottom ? height + reveal.y : reveal.y
+        const corners = [
+            [0, 0],
+            [width, 0],
+            [0, height],
+            [width, height],
+        ]
+        // Past the farthest corner by the shadow and some room to grow.
+        const radius = Math.max(...corners.map(([cx, cy]) => Math.hypot(cx - reveal.x, cy - y))) + 64
+        const at = `${reveal.x}px ${reveal.fromBottom ? `calc(100% + ${reveal.y}px)` : `${reveal.y}px`}`
+        card.style.transformOrigin = at
+        const animations = [
+            card.animate(
+                [
+                    { clipPath: `circle(${REVEAL_START_RADIUS}px at ${at})`, transform: 'scale(0.9)', opacity: 0 },
+                    { opacity: 1, offset: 0.24 },
+                    { clipPath: `circle(${radius}px at ${at})`, transform: 'scale(1)', opacity: 1 },
+                ],
+                { duration: REVEAL_DURATION, easing: REVEAL_EASING }
+            ),
+        ]
+        card.querySelectorAll<HTMLElement>(':scope > [data-reveal]').forEach((row, index) => {
+            animations.push(
+                row.animate(
+                    [
+                        { opacity: 0, transform: `translateY(${reveal.fromBottom ? 4 : -4}px)` },
+                        { opacity: 1, transform: 'translateY(0)' },
+                    ],
+                    { duration: 300, delay: 40 + index * 40, easing: REVEAL_EASING, fill: 'backwards' }
+                )
+            )
+        })
+        return () => animations.forEach((animation) => animation.cancel())
+    }, [enterTick, reveal])
 
     const handleResize = useCallback(
         async (direction: 'North' | 'South' | 'East' | 'West' | 'SouthEast') => {
@@ -1720,7 +1803,13 @@ export function InlineLookup({
             onMouseDown={handleViewportMouseDown}
         >
             <div className={styles.frame} ref={frameRef}>
-                <div key={enterTick} className={`${styles.card} ${exiting ? styles.cardExiting : ''}`}>
+                <div
+                    key={enterTick}
+                    ref={cardRef}
+                    className={`${styles.card} ${reveal ? styles.cardRevealing : ''} ${
+                        exiting ? styles.cardExiting : ''
+                    }`}
+                >
                     {/* Streaming Aurora Ribbon */}
                     <div className={styles.auroraBar} style={{ opacity: isLoading ? 1 : 0 }} />
                     {/* One sweep when a pinned popup takes a new selection in place */}
@@ -1742,6 +1831,7 @@ export function InlineLookup({
 
                     {/* Minimalist Drag Header + Sliding Mode Pill Switcher */}
                     <div
+                        data-reveal=''
                         className={styles.header}
                         onMouseDown={handleHeaderMouseDown}
                         onDoubleClick={handleHeaderDoubleClick}
@@ -1855,6 +1945,7 @@ export function InlineLookup({
                     {/* Collapsible Original Text Preview Strip */}
                     {trimmedSource && (
                         <div
+                            data-reveal=''
                             className={styles.sourceStrip}
                             onClick={() => setSourceExpanded((prev) => !prev)}
                             title={sourceExpanded ? '点击收起原文' : '点击展开查看完整原文'}
@@ -1946,6 +2037,7 @@ export function InlineLookup({
 
                     {/* Hero Result Canvas */}
                     <div
+                        data-reveal=''
                         ref={resultRef}
                         className={styles.resultArea}
                         dir={resultDirection}
@@ -2001,7 +2093,7 @@ export function InlineLookup({
                     </div>
 
                     {/* Refined Footer Utility Bar + Expand Full App Pill */}
-                    <div className={styles.footer}>
+                    <div data-reveal='' className={styles.footer}>
                         <div className={styles.footerLeft}>
                             <button
                                 type='button'

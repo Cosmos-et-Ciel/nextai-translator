@@ -45,14 +45,19 @@ struct Orb {
 }
 
 impl Orb {
+    /// Over the orb: a circle as wide as its hit box, a little larger than
+    /// the disc it draws.
     fn contains(&self, x: i32, y: i32) -> bool {
-        x >= self.left && x <= self.left + self.size && y >= self.top && y <= self.top + self.size
+        self.distance_from_center(x, y) <= self.size as f64 / 2.0
+    }
+
+    fn center(&self) -> (i32, i32) {
+        (self.left + self.size / 2, self.top + self.size / 2)
     }
 
     fn distance_from_center(&self, x: i32, y: i32) -> f64 {
-        let cx = (self.left + self.size / 2) as f64;
-        let cy = (self.top + self.size / 2) as f64;
-        ((x as f64 - cx).powi(2) + (y as f64 - cy).powi(2)).sqrt()
+        let (cx, cy) = self.center();
+        ((x as f64 - cx as f64).powi(2) + (y as f64 - cy as f64).powi(2)).sqrt()
     }
 }
 
@@ -77,6 +82,8 @@ static GESTURE: AtomicU64 = AtomicU64::new(0);
 /// Bumped by every orb shown, so a fade-out never hides a newer orb.
 static ORB_EPOCH: AtomicU64 = AtomicU64::new(0);
 static ORB: Mutex<Option<Orb>> = Mutex::new(None);
+/// The cursor is over the orb: its window takes clicks and shows hover.
+static ORB_HOVERED: AtomicBool = AtomicBool::new(false);
 /// The orb's selection. `None`: UI Automation could not read it, so it is
 /// copied only when the orb is clicked.
 static ORB_TEXT: Mutex<Option<String>> = Mutex::new(None);
@@ -84,6 +91,8 @@ static READING: Mutex<()> = Mutex::new(());
 
 /// Logical half-height allowed for the text line a selection ended on.
 const LINE_ALLOWANCE: f64 = 14.0;
+/// Logical hit box of the orb (its disc is drawn a little smaller), centred
+/// in its larger window.
 const ORB_LOGICAL_SIZE: f64 = 36.0;
 /// Logical distance from the cursor to the orb, sideways and down (or up),
 /// enough to clear the I-beam and the text line under it.
@@ -92,6 +101,8 @@ const ORB_LINE_OFFSET: f64 = 10.0;
 const ORB_IDLE_TIMEOUT: Duration = Duration::from_secs(4);
 const ORB_LEAVE_DISTANCE: f64 = 120.0;
 const ORB_FADE: Duration = Duration::from_millis(150);
+/// The orb opening into the popup (the page's `discBloom`).
+const ORB_BLOOM: Duration = Duration::from_millis(260);
 const DRAG_MIN_DISTANCE: f64 = 10.0;
 const DRAG_MIN_DURATION: Duration = Duration::from_millis(120);
 const DRAG_READ_DELAY: Duration = Duration::from_millis(40);
@@ -195,6 +206,8 @@ fn worker(rx: Receiver<HookEvent>) {
                 if let Some(orb) = orb {
                     if orb.distance_from_center(x, y) > ORB_LEAVE_DISTANCE * orb.scale {
                         fade_out_orb();
+                    } else {
+                        set_orb_hovered(orb.contains(x, y));
                     }
                 }
             }
@@ -371,10 +384,11 @@ fn show_orb(press: (i32, i32), release: (i32, i32), multi_click: bool, editable:
         (press.1.min(y) - line, press.1.max(y) + line)
     };
     let epoch = ORB_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
-    *ORB.lock() = Some(Orb {
+    let size = (ORB_LOGICAL_SIZE * scale).round() as i32;
+    let orb = Orb {
         left,
         top,
-        size: (ORB_LOGICAL_SIZE * scale).round() as i32,
+        size,
         scale,
         sel_top,
         sel_bottom,
@@ -383,9 +397,31 @@ fn show_orb(press: (i32, i32), release: (i32, i32), multi_click: bool, editable:
         shown_tick: platform::tick_count(),
         foreground: platform::foreground_window(),
         epoch,
-    });
+    };
+    *ORB.lock() = Some(orb);
+    ORB_HOVERED.store(false, Ordering::Release);
     ORB_VISIBLE.store(true, Ordering::Release);
-    crate::windows::show_thumb(left, top);
+    // The window is larger than the hit box, with the disc in its middle.
+    let window_size = (crate::windows::THUMB_WINDOW_LOGICAL_SIZE * scale).round() as i32;
+    let margin = (window_size - size) / 2;
+    let (cx, cy) = orb.center();
+    let from = ((x - cx).signum(), (y - cy).signum());
+    crate::windows::show_thumb(left - margin, top - margin, window_size, from);
+    if let Some((x, y)) = platform::cursor_pos() {
+        set_orb_hovered(orb.contains(x, y));
+    }
+}
+
+/// The cursor moved onto or off the orb: only the disc takes clicks, the
+/// rest of its window lets them through to the app underneath.
+fn set_orb_hovered(hovered: bool) {
+    if ORB_HOVERED.swap(hovered, Ordering::AcqRel) == hovered {
+        return;
+    }
+    crate::windows::set_thumb_hit_testable(hovered);
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit_to(crate::windows::THUMB_WIN_NAME, "thumb-hover", hovered);
+    }
 }
 
 /// Hides the orb with its exit animation.
@@ -394,6 +430,7 @@ fn fade_out_orb() {
         return;
     };
     ORB_VISIBLE.store(false, Ordering::Release);
+    set_orb_hovered(false);
     if let Some(handle) = APP_HANDLE.get() {
         let _ = handle.emit_to(crate::windows::THUMB_WIN_NAME, "thumb-hide", ());
     }
@@ -410,20 +447,45 @@ fn fade_out_orb() {
 pub fn dismiss_orb_now() {
     let had_orb = ORB.lock().take().is_some();
     ORB_VISIBLE.store(false, Ordering::Release);
+    ORB_HOVERED.store(false, Ordering::Release);
     if had_orb {
         crate::windows::close_thumb();
     }
 }
 
+/// Hides the orb with its animation of opening into the popup, which
+/// unfolds from the same point.
+fn bloom_orb() {
+    let Some(orb) = ORB.lock().take() else {
+        return;
+    };
+    ORB_VISIBLE.store(false, Ordering::Release);
+    ORB_HOVERED.store(false, Ordering::Release);
+    // Clicks pass through while it fades over the popup.
+    crate::windows::set_thumb_hit_testable(false);
+    if let Some(handle) = APP_HANDLE.get() {
+        let _ = handle.emit_to(crate::windows::THUMB_WIN_NAME, "thumb-open", ());
+    }
+    let epoch = orb.epoch;
+    std::thread::spawn(move || {
+        std::thread::sleep(ORB_BLOOM);
+        if ORB_EPOCH.load(Ordering::Acquire) == epoch {
+            crate::windows::close_thumb();
+        }
+    });
+}
+
 /// Opens the lookup for the orb clicked at (x, y). The popup keeps clear of
-/// the selection's lines and of the click, opening below or above them.
+/// the selection's lines and of the click, opening below or above them,
+/// and unfolds from the orb.
 fn activate_orb(orb: Orb, x: i32, y: i32) {
     let text = ORB_TEXT.lock().take();
-    dismiss_orb_now();
+    bloom_orb();
     let anchor = crate::windows::LookupAnchor {
         x,
         top: orb.sel_top.min(y),
         bottom: orb.sel_bottom.max(y),
+        origin: Some(orb.center()),
     };
     crate::windows::set_source_editable(orb.editable);
     match text {

@@ -47,13 +47,15 @@
           show_orb()：按拖选方向放在选区末端旁——正向拖选/双击：松开点右下 (+8, +10 逻辑像素)；
                       反向拖选：左上；贴近工作区边缘时翻转/钳制。记录选区纵向范围 sel_top/sel_bottom 与可编辑性。
                       4s 无悬停 / 打字 / 滚轮 / 远离 120px / 切前台 → thumb-hide 淡出
-                              │  点击光球（钩子按光球矩形命中；光球窗口 WS_EX_NOACTIVATE，不抢焦点）
+                              │  光标移上圆盘 → 窗口才变为可点击（其余透明边距点击穿透到下方程序）
+                              │  点击光球（钩子按圆形命中区判定；光球窗口 WS_EX_NOACTIVATE，不抢焦点）
                               ▼
-          activate_orb：惰性光球先把焦点还给来源窗口再复制取词
-          windows::set_source_editable(..) + open_lookup_with_text(text, LookupAnchor{x, sel_top, sel_bottom})
+          activate_orb：bloom_orb() 发 thumb-open 播放"绽开"，260ms 后才真正隐藏；惰性光球先把焦点还给来源窗口再复制取词
+          windows::set_source_editable(..) + open_lookup_with_text(text, LookupAnchor{x, sel_top, sel_bottom, origin: 光球圆心})
               → utils::send_text(text)  先发 change-text（浮窗立刻切骨架）
               → place_inline_lookup_window()  目标显示器 DPI + 骨架高度定位，SetWindowPos 原子落位
-              → show + inline-lookup-shown { showSeq, placement, inPlace, sourceEditable }
+              → show + inline-lookup-shown { showSeq, placement(含 originX/originY), inPlace, sourceEditable }
+              → 浮窗卡片从光球圆心"展开"（圆形揭示 + 缩放 + 行级错峰淡入）
 ```
 
 快捷键取词（`show_translator_window_with_selected_text_command`）与本地 IPC（`launch_ipc_server`）走同一个 `open_compact_lookup_at`。快捷键取词（Phase C）会用 `selection::selection_anchor()` 找选区位置：smart 模式先取 UI Automation 选区的外接矩形（最后一行左端 + 整体上下沿），取不到再用系统插入符 `GetGUIThreadInfo.rcCaret`；落在鼠标所在显示器工作区内、且高度不超过半屏时以它为锚点，否则（以及 IPC）退回鼠标位置 ±14 逻辑像素。键盘选中文字后按快捷键，浮窗因此出现在文字旁而不是鼠标处。快捷键取词用 `selection::read_selection()`：smart 模式下 UI Automation 读不到（Unknown）或说"没有选区"（Empty）时都回退复制，因为用户主动按了快捷键。
@@ -99,9 +101,15 @@
      - 停止：`inline-lookup-stop`；被停止的结果不入缓存。重试会先删掉该条缓存。
      - 替换：**先**发 `commands.replaceSourceText(text)` **再**走关闭动画——隐藏后的 WebView 可能被挂起，晚发的 IPC 不会执行。
 
-3. **[src/tauri/windows/ThumbWindow.tsx](src/tauri/windows/ThumbWindow.tsx)**（悬浮微光取词圆球）
-   - 在 36×36 透明画布居中绘制 28×28 磨砂发光圆球（留足 4px 阴影与悬停放大空间防裁切），内置双色星芒 SVG + 呼吸光晕 + 弹簧弹出动画（监听 `thumb-shown` 每次重放）。
-   - 监听 `thumb-hide` 播放 130ms 退场（`cubic-bezier(0.4, 0, 1, 1)`，淡出并缩至 0.6），Rust 在 150ms 后真正隐藏窗口。
+3. **[src/tauri/windows/ThumbWindow.tsx](src/tauri/windows/ThumbWindow.tsx)**（取词光球，光球重设计后）
+   - 72×72 逻辑像素透明窗口正中一个 32px 圆盘，图标是"翻译"通用符号：左上浅灰的拉丁字母 A + 右下靛蓝的「文」（SVG 线条手绘，20px，线宽 1.7）。窗口比圆盘大一圈，阴影（最远约圆盘下方 17px）和动画都落在窗口内，**不再出现方形裁切边**。
+   - 三层结构：`motion`（只负责入场/退场/绽开动画）→ `disc`（悬停/按下的变换与阴影）→ `glyph`。入场动画与悬停变换分在两层，互不覆盖（旧版 `animation: forwards` 会压住 `:hover` 的 transform）。
+   - 状态全部由 Rust 事件驱动，不用 CSS `:hover`（窗口只在光标位于圆盘上时才可点击，离开后网页收不到 mouseleave，`:hover` 会卡住）：
+     - `thumb-shown { fromX, fromY }`：入场——从光标方向（±7px）滑出并以弹簧曲线放大（380ms），图标延迟 90ms 旋入，随后一圈靛蓝光环扩散一次（720ms）。**不再有无限循环动画**。
+     - `thumb-hover`（boolean）：悬停态——圆盘填充靛蓝渐变（伪元素淡入，渐变本身不能插值）、图标变白、上浮 1px 并放大到 1.08、阴影转为靛蓝色。按下 `:active` 缩到 0.92。
+     - `thumb-hide`：140ms 淡出缩小到 0.72（`cubic-bezier(0.4, 0, 1, 1)`），Rust 150ms 后隐藏窗口。
+     - `thumb-open`：点击后"绽开"——保持填充态，先胀到 1.16 再扩到 1.7 并淡出（260ms，`cubic-bezier(0.16, 1, 0.3, 1)`），与浮窗卡片从同一圆心展开衔接。
+   - 静态样式类要压过 react-jss 的函数样式（动态样式表插在静态表之后）时须加 `!important`（如 `latinHot` / `hanHot`、浮窗的 `cardRevealing`）。
 
 4. **[src/common/components/Translator.tsx](src/common/components/Translator.tsx)**（后台翻译引擎与完整版主窗）
    - 负责实际流式请求、历史记录、Action 管理与配置；向 `inline_lookup` 推送完整快照 `translated-text-chunk`。
@@ -142,8 +150,9 @@
    - 资格判定见上方链路图；"文本类光标"= I 形光标或应用自绘光标（如编辑器左侧整行选择的反向箭头），系统标准箭头/手形/缩放/十字/忙碌/隐藏光标一律不触发。全屏只排除 `QUNS_RUNNING_D3D_FULL_SCREEN` 与 `QUNS_PRESENTATION_MODE`——`QUNS_BUSY` 会因副屏任意无边框全屏窗口（视频、阅读器）而成立，不能用。
    - `GESTURE` 计数让三击只读一次选区；`READING` 互斥保证同一时刻只有一个取词。
    - **Phase C**：worker 记录 `sequence_text_cursor`——同一连击序列里任一次按下是文本光标，后续几击都算文本光标（Win11 记事本在第三击时把光标换成箭头，之前三击选整行不出光球）。`blocked_app_at(x, y)` 在出光球前查黑名单：`platform::process_name_at` = `WindowFromPoint` → `GetAncestor(GA_ROOT)` → PID → `QueryFullProcessImageNameW` 取文件名；匹配逻辑在纯函数 `is_blocked_app`（有单元测试）。
-   - 光球：`show_orb` 记录命中矩形（松开点 +10 物理像素，边长 36×DPI 缩放）与前台窗口；`fade_out_orb` 发 `thumb-hide` 并在 150ms 后 `close_thumb`（`ORB_EPOCH` 防止误关新光球）；`dismiss_orb_now` 立即关闭（点击光球 / 快捷键取词时）。
-   - 点击光球 → `activate_orb` 以选区纵向范围计算 `LookupAnchor { x, top: min(sel_top, 点击点), bottom: max(sel_bottom, 点击点) }`，浮窗不会盖住刚选的那几行。
+   - 光球：`show_orb` 记录命中区（`orb_origin` 算出的 36×DPI 方框，命中按其内切圆判定，比画出来的 32px 圆盘略大）与前台窗口，窗口按 `THUMB_WINDOW_LOGICAL_SIZE`（72）向四周扩出边距、圆心不变；`fade_out_orb` 发 `thumb-hide` 并在 150ms 后 `close_thumb`（`ORB_EPOCH` 防止误关新光球）；`dismiss_orb_now` 立即关闭（快捷键取词时）。
+   - **光球重设计**：`ORB_HOVERED` + `set_orb_hovered(bool)`——worker 收到移动事件时判断光标是否在圆形命中区内，变化时调 `windows::set_thumb_hit_testable` 并发 `thumb-hover`。光球平时整窗点击穿透，只有光标在圆盘上时才接收点击，所以点光球旁边的文字不会被透明边距吞掉。显示时按当前光标位置初始化一次。
+   - 点击光球 → `activate_orb` 先 `bloom_orb()`（取走 `ORB`、立刻恢复点击穿透、发 `thumb-open`，`ORB_BLOOM` = 260ms 后按 epoch 关窗），再以选区纵向范围计算 `LookupAnchor { x, top: min(sel_top, 点击点), bottom: max(sel_bottom, 点击点), origin: Some(光球圆心) }`，浮窗不会盖住刚选的那几行，并从光球处展开。
    - **Phase B**：`ORB_TEXT: Mutex<Option<String>>`（`None` = 惰性光球）；光球位置由纯函数 `orb_origin(press, release, multi_click, scale, work_area)` 计算（有单元测试），工作区来自 `platform::work_area_at`（`GetMonitorInfoW`）；惰性光球点击后在新线程里 `platform::restore_foreground(orb.foreground)` → 等 60ms → 复制取词 → 打开浮窗。
 
 9. **[src-tauri/src/selection.rs](src-tauri/src/selection.rs)**（新增：保留剪贴板的取词）
@@ -161,7 +170,9 @@
     - `place_inline_lookup_window`：用鼠标所在显示器的缩放与工作区，按骨架高度 `INLINE_SKELETON_HEIGHT = 236`（逻辑像素）决定 `below` / `above`，宽度沿用用户值并钳制到 340–580，`set_window_bounds`（Windows 上 `SetWindowPos` 连调两次，跨 DPI 时钉死尺寸）。
     - `INLINE_SHOW_SEQ`：每次显示自增，随 `inline-lookup-shown` 下发。
     - 新命令 `dismiss_inline_lookup_window(show_seq)`（只在 `show_seq` 为 0 或仍是最新一次显示时隐藏）、`set_inline_lookup_bounds(x, y, width, height)`（物理像素，原子落位）。
-    - `get_thumb_window` / `show_thumb` / `close_thumb`：`36x36` `.transparent(true).shadow(false)` 透明窗口，隐藏时同步 `set_webview_visibility(false)` 降闲置占用，显示时触发 `thumb-shown`。
+    - `get_thumb_window` / `show_thumb(x, y, size, from)` / `close_thumb`：`THUMB_WINDOW_LOGICAL_SIZE`（72×72）`.transparent(true).shadow(false)` 透明窗口；`show_thumb` 用 `SetWindowPos` 一次给出物理位置与尺寸（任何 DPI 下圆盘都在钩子认为的圆心），隐藏时同步 `set_webview_visibility(false)` 降闲置占用，显示时触发 `thumb-shown { fromX, fromY }`。
+    - **光球重设计**：`THUMB_HWND`（`AtomicIsize`）缓存光球 HWND，worker 线程切换命中测试不必往返主线程。`apply_thumb_ex_style(hwnd, hit_testable)` 每次都补上 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED`，并按需加/去 `WS_EX_TRANSPARENT`；`set_thumb_hit_testable(bool)` 是给 `mouse_hook` 的入口。
+    - `LookupAnchor` 新增 `origin: Option<(i32, i32)>`（浮窗展开的起点，物理像素）。`place_inline_lookup_window` 把它换算成 `InlinePlacement.originX`（相对窗口左边）与 `originY`（below 时相对窗口上沿、above 时相对窗口下沿，向下为正——都是浮窗生长时不动的那条边）；没有 `origin`（快捷键、IPC）时用锚点 x 与浮窗贴着的那条选区边。
     - `get_inline_lookup_window`：透明无边框无系统阴影（宽度取 `inlineLookupWidth`，钳制 340–580，默认 412；`min(340, 124)`、`max(580, 560)`）。
     - **Phase B**：
       - 光球窗口加 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，`show_thumb` 用 `SW_SHOWNOACTIVATE` + `HWND_TOPMOST` 显示，严格放在 `(x, y)`（偏移已移到 `mouse_hook::orb_origin`）；`close_thumb` 额外原生 `SW_HIDE`。
@@ -199,7 +210,7 @@
 | `change-text` | Rust → 全局广播 | `string`：新选中的原文。**总在窗口显示之前发出**。`translator` 触发翻译，`inline_lookup` 记 `pendingSource` 并立刻切入骨架屏。 |
 | `translated-text-chunk` | `translator` → `inline_lookup` | `{ text, originalText, sourceLang, targetLang, actionMode, actionName, provider, done, isLoading, error, errorStatus?, runText, runMode?, runTarget?, renderFormat?, isWordMode, reasoning?, thinkingStartedAt?, thinkingEndedAt? }`。`runText` / `runMode` / `runTarget` 是 `text` 所属那次运行的原文、模式与目标语言（与 `originalText` / `actionMode` / `targetLang` 不一致 = 新运行尚未开始，浮窗保持骨架）；`renderFormat` 为当前 Action 的 `outputRenderingFormat`；`isWordMode` 为词典模式；`reasoning` 为推理文本，`thinking*` 为墙钟毫秒（从缓存恢复时为 `0..thinkingMs`）；`errorStatus` 为 HTTP 状态码；`heldChars`（Phase C）有值表示该原文超过 8000 字、正等待确认，浮窗显示长文本提示卡。 |
 | `inline-lookup-ready` | `inline_lookup` → `translator` | `{}`：极简窗首次挂载或重新显示时主动拉取最新快照，消除冷启动竞态。 |
-| `inline-lookup-shown` | Rust → `inline_lookup` | `{ showSeq: number, placement: { placement: 'below' \| 'above', anchorX, anchorTop, anchorBottom, gap, workX, workY, workWidth, workHeight, scale } \| null, inPlace: boolean, sourceEditable: boolean }`（物理像素）。`placement` 为 `null` 表示沿用原位置（已置顶的浮窗再次显示）；`inPlace` 为真时只原地刷新（`refreshTick`），不重放入场；`sourceEditable` 决定是否显示「替换」。前端据此作废进行中的关闭、重放入场、锚定生长方向。首次显示会创建窗口，页面来不及收这个事件，靠 `getInlineLookupShown()` 补取。 |
+| `inline-lookup-shown` | Rust → `inline_lookup` | `{ showSeq: number, placement: { placement: 'below' \| 'above', originX, originY, anchorX, anchorTop, anchorBottom, gap, workX, workY, workWidth, workHeight, scale } \| null, inPlace: boolean, sourceEditable: boolean }`（物理像素）。`originX` / `originY` 是卡片展开的起点（光球圆心），见 `windows.rs` 的 `LookupAnchor.origin`；前端用 `revealOrigin()` 换算到卡片坐标。`placement` 为 `null` 表示沿用原位置（已置顶的浮窗再次显示）；`inPlace` 为真时只原地刷新（`refreshTick`），不重放入场；`sourceEditable` 决定是否显示「替换」。前端据此作废进行中的关闭、重放入场、锚定生长方向。首次显示会创建窗口，页面来不及收这个事件，靠 `getInlineLookupShown()` 补取。 |
 | `inline-lookup-dismiss` | `translator` → `inline_lookup` | `{}`：请浮窗走正常退场流程（动画 → `dismissInlineLookupWindow`）。打开设置页时使用。 |
 | `inline-lookup-switch-mode` | `inline_lookup` → `translator` | `{ mode: 'translate' \| 'polishing' \| 'summarize' \| 'analyze', cached?: { source, text, targetLang?, isWordMode, reasoning?, thinkingMs? } }`：切换 Action 并立即重新流式生成；带 `cached` 时 translator 直接采用这份结果（含思考时长），不重新请求。 |
 | `inline-lookup-confirm-long` | `inline_lookup` → `translator` | `{}`（Phase C）：用户确认处理被暂扣的长文本，translator 调 `forceTranslate()` 放行。 |
@@ -207,8 +218,10 @@
 | `inline-lookup-set-target-lang` | `inline_lookup` → `translator` | `{ lang: LangCode }`：改目标语言（同时 `stopAutomaticallyChangeTargetLang`）并重新运行。 |
 | `inline-lookup-retry` | `inline_lookup` → `translator` | `{}`：调用 `forceTranslate()` 绕过缓存重新生成。 |
 | `inline-lookup-open-settings` | `inline_lookup` → `translator` | `{}`：打开完整窗口并直接切到设置页，同时通过 `inline-lookup-dismiss` 收起极简窗。 |
-| `thumb-shown` | Rust → `thumb` | `()`：触发取词圆球重放弹性入场动画（同时清除退场态）。 |
-| `thumb-hide` | Rust → `thumb` | `()`：播放 130ms 退场动画；Rust 150ms 后隐藏窗口。 |
+| `thumb-shown` | Rust → `thumb` | `{ fromX: -1\|0\|1, fromY: -1\|0\|1 }`：光球重放入场（从光标方向滑出），同时清除退场/悬停态。 |
+| `thumb-hover` | Rust → `thumb` | `boolean`：光标进入/离开圆形命中区。同时 Rust 切换窗口的点击穿透。 |
+| `thumb-hide` | Rust → `thumb` | `()`：播放 140ms 退场动画；Rust 150ms 后隐藏窗口。 |
+| `thumb-open` | Rust → `thumb` | `()`：光球被点击，播放 260ms"绽开"；Rust 260ms 后隐藏窗口，浮窗同时从圆心展开。 |
 
 **相关命令**（`src/tauri/bindings.ts` → Rust）：
 
@@ -239,6 +252,8 @@
   - 窗口入场：`240ms cubic-bezier(0.16, 1, 0.3, 1)`（丝滑减速阻尼）
   - 窗口退场：`130ms cubic-bezier(0.4, 0, 1, 1)`（利落收起）
   - 弹簧交互（滑块、图钉、光球、复制变形）：`240ms~280ms cubic-bezier(0.34, 1.56, 0.64, 1)`（轻微过冲回弹）
+  - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（顶栏、原文条、结果区、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。退场 `cardExit` 也以展开点为原点收拢。
+  - 光球：圆盘 32px，A 浅灰 + 文 靛蓝；悬停填充 `linear-gradient(145deg, #7479F7, #5B4FE9 52%, #7C4DEB)`、图标转白。阴影只用柔和的三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
 
 ---
 
@@ -298,7 +313,8 @@ icacls $destExe /setintegritylevel "H" | Out-Null
    - 部署完毕后应确认后台无隐藏 `app.exe` 进程，**请用户自己双击桌面快捷方式或 `app.exe` 启动**。
    - 若 AI 具备 computer use（桌面操控）能力，可用其 `open_application("NextAI Translator")` 在**真实桌面**启动并自行实测（托盘图标、记事本划词出光球、点光球弹出译文）；结束旧进程需先征得用户同意。
 4. **⚠️ 透明无边框窗口尺寸同步**
-   - 修改 `ThumbWindow` 圆球大小时，须同时更新 `windows.rs` 中的 `inner_size` / `set_size` 与 `mouse_hook.rs` 中的 `ORB_LOGICAL_SIZE` / `ORB_SIDE_OFFSET` / `ORB_LINE_OFFSET`（光球位置与命中矩形），并更新 `orb_origin` 的单元测试。
+   - 修改 `ThumbWindow` 圆球大小时，须同时核对：`ThumbWindow.tsx` 的 `DISC`（圆盘直径）、`windows.rs` 的 `THUMB_WINDOW_LOGICAL_SIZE`（窗口须容下"圆盘 × 悬停放大 + 最远阴影"，否则又会出现方形裁切边）、`mouse_hook.rs` 的 `ORB_LOGICAL_SIZE`（命中区，略大于圆盘）/ `ORB_SIDE_OFFSET` / `ORB_LINE_OFFSET`、`InlineLookup.tsx` 的 `REVEAL_START_RADIUS`（展开起始半径 = 圆盘半径），并更新 `orb_origin` 的单元测试。
+   - 光球的点击穿透靠 `WS_EX_LAYERED | WS_EX_TRANSPARENT`（实测 WebView2 在不设 `SetLayeredWindowAttributes` 的分层窗口里照常渲染）。**tao 在 `hide()` / `set_always_on_top()` 等调用里会按自己的标志位重写整个扩展样式**，把 `WS_EX_NOACTIVATE` 等全部抹掉——所以每次 `show_thumb` 都要重新 `apply_thumb_ex_style`，不能只在创建时设一次。
    - 修改 `InlineLookup` 卡片外框 `padding`、骨架屏高度或最小宽度时，须同时检查 `windows.rs` 中的 `min_inner_size` / `max_inner_size`、`INLINE_SKELETON_HEIGHT` / `INLINE_MIN_WIDTH` / `INLINE_MAX_WIDTH`，以及 `InlineLookup.tsx` 的 `MIN_WIDTH` / `MAX_WIDTH` / `MIN_HEIGHT` / `MAX_HEIGHT`，确保顶栏 4 个模式按钮 + 3 个操作图标不会换行拥挤、首帧定位与内容高度一致。
 5. **⚠️ 低级鼠标钩子回调必须极快**
    - `WH_MOUSE_LL` 回调里任何阻塞（Tauri 窗口查询会往返主线程、剪贴板、`SendInput`）都会拖慢全系统鼠标；超过 `LowLevelHooksTimeout` 后 Windows 会**静默摘掉钩子**，表现为"用着用着光球不出了"。新增逻辑一律放到 `mouse_hook.rs` 的 worker 线程。
