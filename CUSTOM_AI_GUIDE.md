@@ -8,7 +8,7 @@
 
 本项目是在上游 `nextai-translator/nextai-translator` 基础上定制的 **Windows 极简划词翻译助手**：
 - **默认交互**：鼠标划词弹出悬浮微光取词圆球（或按全局划词快捷键） → 在光标附近弹出高颜值透明毛玻璃极简译文卡片 → 点击窗外或 `Esc` 自动淡出收起。
-- **双模式无缝切换**：极简浮窗底栏右端的 **展开图标 ↗**（以及双击底栏空白处 / `Ctrl+Enter`），可一键展开完整的 NextAI Translator 主界面并无缝接管当前原文与译文；完整版顶栏也保留了切回极简浮窗的按钮。
+- **双模式无缝切换**：极简浮窗底部一行右端的 **展开图标 ↗**（以及双击这一行的空白处 / `Ctrl+Enter`），可一键展开完整的 NextAI Translator 主界面并无缝接管当前原文与译文；完整版顶栏也保留了切回极简浮窗的按钮。
 
 ### 关键路径（严禁混淆）
 
@@ -70,19 +70,21 @@
 1. **[src/common/components/InlineLookup.tsx](src/common/components/InlineLookup.tsx)**（极简浮窗核心 UI）
    - 透明外框（`.frame`, `padding: 12px`）+ 圆角 16px 磨砂玻璃卡片（`.card`），深/浅色双主题自适应。
    - 顶部 2px 流式极光进度条（`.auroraBar`），仅 `isLoading` 时流淌渐变，结束平滑淡出。
-   - **没有标题栏，译文就是第一行**：卡片自上而下为 结果区 → 信息行（`.metaBar`）→ 底栏。
-     - 右上角浮着 **置顶固定（旋转图钉）** 与 **关闭**（`.cornerActions`，绝对定位、卡片色底，滚动的文字从它下面经过时不会透出）。结果区开头有一个右浮动占位 `.cornerSpacer`（42×18），第一行文字绕开这两个按钮，其后的行占满整宽；引用块、代码块、表格用 `display: flow-root`，不会和占位重叠。
-     - 底栏左侧是滑动胶囊模式切换器（`MINIMAL_MODES`：**翻译 / 润色 / 总结 / 解释**，`useLayoutEffect` 测量按钮几何位置驱动弹性滑块）；右侧是纯图标操作：复制（成功变绿勾）/ 替换 / 停止或重试（服务商名放进重试的 tooltip）/ 朗读 / 展开完整界面 ↗。
-     - 底栏空白处是拖动区（按钮与带 `data-no-drag` 的朗读按钮除外）：`handleDragMouseDown` 移动超过 3px 才 `startDragging()`，`handleDragDoubleClick` 双击展开完整界面。
-     - 信息行 `.metaRow` 一行放下三样东西：左侧单行截断的原文（`.metaSource`，点击在下方展开 `.metaPanel` 显示全文与原文朗读）、语种徽章 `EN → 简中 ▾`、思考芯片（`ThinkingChip`：思考中「✦ 思考中 Xs」实时计时，结束后「✦ 已思考 Xs」）。词典模式（`isWordMode`）不重复显示原文，左侧留空。
-     - 推理内容**默认不展开**：只有点击思考芯片才在信息行下方展开 `.thinkPanel`（`reasoningOpen` 默认 false），窗口不会随思考过程忽长忽短。
-     - 语言菜单向上弹出（`menuUp`，5 列两行），不会被底栏挡住。
-     - 结果区上下各有一段落在内边距里的 `mask-image` 渐隐：内容放得下时没有任何效果，滚动时文字在卡片顶边下、信息行上淡出，而不是被拦腰截断。
+   - **没有标题栏，译文就是第一行**：卡片自上而下只有 结果区 →（按需展开的面板）→ 一行 `.dock`。
+     - **一行 dock**（无分割线、无底色，和卡片一体）：左起 模式图标 → 原文摘录 → 语种徽章 `EN → 简中 ▾` → 思考芯片 → 操作图标（复制 / 替换 / 停止或重试 / 朗读 / **固定** / 展开 ↗）。服务商名放进重试的 tooltip。
+     - **模式收纳成图标**：`ModeIcon` 显示当前模式（翻译 文A / 润色 笔 / 总结 列表 / 解释 灯泡）。点击后 `.modeRail` 从图标向右展开（`railOpen`：`clip-path: inset()` 从 26px 宽展到全宽，260ms `cubic-bezier(0.16, 1, 0.3, 1)`），盖在这一行上，内含带图标的四个模式与弹性滑块 `modeIndicator`。选了别的模式后滑块先滑过去，320ms 后折回（`railClose` 150ms）；点别处或 `Esc` 立即折回。状态 `railState: 'closed' | 'open' | 'closing'`。`Alt+1~4` 不用展开也能切换。
+     - **自适应**：`ResizeObserver` 量 dock 宽度——小于 `COMPACT_DOCK_WIDTH`（420）时思考芯片只显示「✦ 1.4s」（完整文字在 tooltip）；原文摘录被挤到不足 `MIN_SOURCE_WIDTH`（56px）时隐藏（`visibility: hidden`，宽度不变，不会来回抖动；隐藏后那片空白可拖动）。操作图标 24px 宽，最小宽度 + 替换按钮时也放得下。
+     - **关闭按钮默认不显示**（点浮窗外任意处即关闭）。设置「浮窗显示关闭按钮」（`inlineShowCloseButton`，默认 false）打开后、或窗口被固定时，右上角浮出关闭钮（`.cornerActions`，卡片色底）；此时结果区开头有右浮动占位 `.cornerSpacer`（22×18）让第一行绕开它，引用块、代码块、表格用 `display: flow-root` 不与占位重叠。浏览器扩展（非桌面）始终显示关闭钮。
+     - dock 的空白处是拖动区（按钮、`data-no-drag` 的朗读按钮与模式条除外）：`handleDragMouseDown` 移动超过 3px 才 `startDragging()`，`handleDragDoubleClick` 双击展开完整界面。
+     - 原文摘录（`.metaSource`）点击后、思考芯片（`ThinkingChip`）点击后，分别在 dock **上方**展开 `.metaPanel`（全文 + 原文朗读）与 `.thinkPanel`（推理文本），容器 `.dockPanels`。推理内容**默认不展开**（`reasoningOpen` 默认 false），窗口不会随思考过程忽长忽短。词典模式（`isWordMode`）不显示原文摘录。
+     - 语言菜单从徽章正上方弹出（`menuUp`，5 列两行），`useLayoutEffect` 按徽章中心定位并钳在卡片内。
+     - 按钮去掉浏览器默认的黑色焦点框，只在键盘聚焦（`:focus-visible`）时显示一圈淡靛蓝。
+     - 结果区上下各有一段落在内边距里的 `mask-image` 渐隐：内容放得下时没有任何效果，滚动时文字在卡片顶边下、dock 上淡出，而不是被拦腰截断。
    - 译文内容区（`.resultArea`）：首字前展示三行斜向扫光骨架屏 + 呼吸状态点；流式时带靛蓝渐变呼吸光标；报错时展示带「重试 / 打开设置」按钮的柔和错误卡片。
    - **结果渲染**：只有 Action 的 `outputRenderingFormat === 'markdown'` 才走 `<Markdown>`（并补了标题、`code`/`pre` 横向滚动、表格、图片的样式）；其余一律按纯文本逐行渲染（单个换行保留、空行分段，光标跟在最后一个字后面）。词典模式（`isWordMode`）由 [inlineResultFormat.ts](src/common/components/inlineResultFormat.ts) 解析为词头 / 音标行（`[英语]·/…/`）/ 词性胶囊（`[n.]`）/ 小节标签（例句、词源、Examples…）。
    - **窗口贴合**：`ResizeObserver` → 单飞（running/queued）的 `fitOnce()`，高度随内容、宽度保留用户拖拽值（340–580），一次 `commands.setInlineLookupBounds` 原子改位置+尺寸。按 `placement` 锚定：`below` 顶边固定、内容长到放不下且上方放得下时翻到 `above`；`above` 底边固定（向上生长）。检测到窗口不在锚定位置（用户拖走了）就只做屏内钳制。`exiting` 或从未显示（`enterTick === 0`）时不贴合，避免和 Rust 的落位抢写。
    - **TTS**：两个 `SpeakerIcon` 以 `${enterTick}|原文|模式|exiting` 为 key，关闭、换词、切模式时重挂载即停止朗读。
-   - 浮窗快捷键：`Esc` 淡出关闭、`Ctrl/Cmd+C`（无局部选区时）一键复制全文、`Alt+1~4` 切换模式、`Ctrl/Cmd+Enter` 展开完整界面。
+   - 浮窗快捷键：`Esc` 解散关闭（模式条或语言菜单开着时先只收起它们；监听用捕获阶段，保证先于窗口自己的 Esc 处理）、`Ctrl/Cmd+C`（无局部选区时）一键复制全文、`Alt+1~4` 切换模式、`Ctrl/Cmd+Enter` 展开完整界面。
    - 注意：保留了 `InlineLookupProps` 所有可选字段兼容性（新增的 `renderFormat` / `isWordMode` / `placement` 以及 Phase B 的所有新字段都可省略），未破坏浏览器扩展 [src/browser-extension/content_script/InlineLookupContainer.tsx](src/browser-extension/content_script/InlineLookupContainer.tsx)。
    - **Phase B 新增**：
      - 结构：`.viewport`（100vh 弹性列）包住 `.frame`；`alignBottom`（锚定在选区上方时）让卡片贴窗口底边，窗口比卡片高时不会在底部留空。点击透明外边距 = 点外部（`onOutsideClick`，未置顶则关闭）。只保留左右（E/W）调宽手柄。
@@ -91,8 +93,7 @@
      - 语种徽章可点：`EN → 简中 ▾` 打开快捷目标语言菜单（`QUICK_TARGET_LANGS`：简中/繁中/EN/日/韩/法/德/西/俄），选择后发 `inline-lookup-set-target-lang`。润色模式不显示。
      - 思考：结果区顶部的流式思考抽屉（原 `ThinkingBlock`）已删除。模型思考、正文还没开始时结果区显示骨架屏，状态文字为「正在思考…」（`thinkingNow`），计时在信息行的 `ThinkingChip` 上；推理文本只在点击芯片后出现。
      - 错误卡片：[inlineErrors.ts](src/common/components/inlineErrors.ts) 的 `classifyInlineError(message, {status, online})` 归类为 auth / quota / rate / server / timeout / network / filter / unknown，给出中文标题、提示与主按钮（设置或重试）；原始报错收在「详情」里。额度不足优先判定（OpenAI 余额为 0 也返回 429）；限流会对同一原文+模式自动倒计时重试一次（可取消）。
-     - 底栏操作：复制 / **替换**（来源控件可编辑且结果完成时出现）/ 加载中「停止」/ 重试 / 朗读 / 展开完整界面（均为图标，tooltip 写明快捷键）。
-     - 拖动：原标题栏的拖动移到底栏空白处，规则不变（移动超过 3px 才 `startDragging()`，双击展开完整界面不会被拖动吞掉）。
+     - dock 操作：复制 / **替换**（来源控件可编辑且结果完成时出现）/ 加载中「停止」/ 重试 / 朗读 / 固定 / 展开完整界面（均为图标，tooltip 写明快捷键）。
      - 置顶状态下划新词：浮窗原地刷新（`refreshTick` → 一次极光扫光 + 结果淡入），不重放入场动画。
      - 快捷键：`Ctrl+Shift+C` 复制并关闭、`Ctrl+Shift+Enter` 替换原文；语言菜单打开时 `Esc` 只关菜单。设置 `inlineAutoCloseAfterCopy` 打开后，复制即关闭浮窗。
 
@@ -102,7 +103,7 @@
    - `inline-lookup-shown`：作废进行中的关闭（close token 自增）、记录 `showSeq` 与 `placement`、`exiting=false`、`enterTick+1` 重放入场。
    - `change-text`：记下 `pendingSource`，原文变了就立刻切骨架（不再改 `exiting`，卡片在显示前保持透明休眠）。
    - `translated-text-chunk` 经 [inlineSnapshot.ts](src/tauri/windows/inlineSnapshot.ts) 的 `acceptSnapshot()` 判定：`ignore`（发自新选区/新模式之前的旧快照）/ `pending`（原文对了，但 `text` 仍属上一次运行 → 保持骨架）/ `show`。从根上消除"新原文下闪一下旧译文"。
-   - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：125ms 退场动画后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
+   - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：等 `EXIT_MS`（= `DISSOLVE_DURATION` 280ms + 10ms，常量从 `InlineLookup.tsx` 导出）的解散动效后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
    - 将模式切换、重试、打开设置、展开完整窗口桥接到 `translator` 窗口与 Rust 命令；切模式时记 `pendingMode`（2s 兜底超时）并立刻切骨架。
    - **Phase B 新增**：
      - **首显补拉**：浮窗窗口由第一次显示懒创建，页面加载完时那次 `inline-lookup-shown` 早已发出。挂载后调 `commands.getInlineLookupShown()` 补取（窗口可见时返回最近一次 payload 的 JSON），按 `showSeq` 去重。缺了它首个浮窗会一直 `enterTick === 0`（休眠），卡在骨架高度、卡片底部被截断。
@@ -143,7 +144,7 @@
    - 手工补充了 `dismissInlineLookupWindow(showSeq)`、`setInlineLookupBounds(x, y, width, height)`，以及 Phase B 的 `expandInlineLookup()`、`replaceSourceText(text)`、`getInlineLookupShown()`（release 构建不会重新生成 bindings；跑一次 debug 构建会以 specta 生成的版本覆盖，内容应一致）。
 
 7b. **设置项（Phase B）**：[types.ts](src/common/types.ts) / [settings-schema.ts](src/common/settings-schema.ts) / [utils.ts](src/common/utils.ts) / [Settings.tsx](src/common/components/Settings.tsx) / 三个 `translation.json`
-   - `selectionReadMode: 'smart' | 'compat'`（默认 smart，设置页「取词方式：智能 / 兼容」）、`inlineAutoCloseAfterCopy`（默认 false，「复制后自动收起弹窗」）、`inlineLookupWidth`（浮窗记忆宽度，无界面）。三者都只存本机，不在 WebDAV 同步白名单里。
+   - `selectionReadMode: 'smart' | 'compat'`（默认 smart，设置页「取词方式：智能 / 兼容」）、`inlineAutoCloseAfterCopy`（默认 false，「复制后自动收起弹窗」）、`inlineShowCloseButton`（默认 false，「浮窗显示关闭按钮」，固定窗口时总会显示）、`inlineLookupWidth`（浮窗记忆宽度，无界面）。三者都只存本机，不在 WebDAV 同步白名单里。
    - **Phase C**：`selectionBlockedApps?: string`（设置页「在这些程序中不显示划词图标」，多行文本框）。每行一个进程名，也接受逗号/分号分隔；比较时忽略大小写、路径与 `.exe` 后缀。只影响光球，快捷键取词照常。同样只存本机。
    - **光球规则**（紧跟黑名单之后，均仅桌面端显示、只存本机）：
      - `orbPosition: 'selection' | 'cursor'`：默认 selection，「划词图标位置：选中文字旁 / 鼠标松开处」（`OrbPositionSelector`）。
@@ -167,7 +168,7 @@
    - 钩子回调只把左键按下/松开（附 `GetCursorPos` 与时间戳）投递到通道；光球可见时才额外投递移动、滚轮与右键/中键按下（`OtherPress`）。任何慢操作（Tauri 窗口查询、剪贴板）都在 `selection-hook-worker` 线程，避免超过 `LowLevelHooksTimeout` 被系统静默摘钩。
    - 资格判定见上方链路图；"文本类光标"= I 形光标或应用自绘光标（如编辑器左侧整行选择的反向箭头），系统标准箭头/手形/缩放/十字/忙碌/隐藏光标一律不触发。全屏只排除 `QUNS_RUNNING_D3D_FULL_SCREEN` 与 `QUNS_PRESENTATION_MODE`——`QUNS_BUSY` 会因副屏任意无边框全屏窗口（视频、阅读器）而成立，不能用。
    - `GESTURE` 计数让三击只读一次选区；`READING` 互斥保证同一时刻只有一个取词。
-   - **Phase C**：worker 记录 `sequence_text_cursor`——同一连击序列里任一次按下是文本光标，后续几击都算文本光标（Win11 记事本在第三击时把光标换成箭头，之前三击选整行不出光球）。`blocked_app_at(x, y)` 在出光球前查黑名单：`platform::process_name_at` = `WindowFromPoint` → `GetAncestor(GA_ROOT)` → PID → `QueryFullProcessImageNameW` 取文件名；匹配逻辑在纯函数 `is_blocked_app`（有单元测试）。
+   - **Phase C**：worker 记录 `sequence_text_cursor`——同一连击序列里任一次按下是文本光标，后续几击都算文本光标（Win11 记事本在第三击时把光标换成箭头，之前三击选整行不出光球）。`blocked_app_at(x, y)` 在出光球前查黑名单：`platform::process_names_at` 从 `WindowFromPoint` 的窗口沿 `GetAncestor(GA_PARENT)` 一直走到顶层窗口（`GA_ROOT`），收集沿途**每个不同进程**的文件名（`QueryFullProcessImageNameW`），任一在名单里就不出光球。这样能拦住嵌在别的程序窗口里的子窗口：WPS Office 整合模式下，外框 `OpusApp` 属于 wps.exe，表格区 `XLMAIN` / `EXCEL7` 属于 et.exe，所以填 `et.exe` 只屏蔽 WPS 表格、不影响 WPS 文字。匹配逻辑在纯函数 `is_blocked_app`（有单元测试）。
    - 光球：`show_orb` 记录命中区（`orb_origin` 算出的 36×DPI 方框，命中按其内切圆判定，比画出来的 32px 圆盘略大）与前台窗口，窗口按 `THUMB_WINDOW_LOGICAL_SIZE`（72）向四周扩出边距、圆心不变；`fade_out_orb` 发 `thumb-hide` 并在 150ms 后 `close_thumb`（`ORB_EPOCH` 防止误关新光球）；`dismiss_orb_now` 立即关闭（快捷键取词时）。
    - **光球重设计**：`ORB_HOVERED` + `set_orb_hovered(bool)`——worker 收到移动事件时判断光标是否在圆形命中区内，变化时调 `windows::set_thumb_hit_testable` 并发 `thumb-hover`。光球平时整窗点击穿透，只有光标在圆盘上时才接收点击，所以点光球旁边的文字不会被透明边距吞掉。显示时按当前光标位置初始化一次。
    - **光球寿命**（修复"有时很久、有时一下就没"；之后改为可配置——固定只有左键点别处与切前台会让光球消失，下面的按键 / 远离 / 空闲以及滚轮、右键·中键都由 `OrbRules` 控制、默认关闭）：
@@ -281,7 +282,8 @@
   - 窗口入场：`240ms cubic-bezier(0.16, 1, 0.3, 1)`（丝滑减速阻尼）
   - 窗口退场：`130ms cubic-bezier(0.4, 0, 1, 1)`（利落收起）
   - 弹簧交互（滑块、图钉、光球、复制变形）：`240ms~280ms cubic-bezier(0.34, 1.56, 0.64, 1)`（轻微过冲回弹）
-  - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（右上角按钮、结果区、信息行、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。退场 `cardExit` 也以展开点为原点收拢。
+  - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（右上角按钮、结果区、信息行、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。
+  - 浮窗 → 关闭（解散）：从哪里展开就收回到哪里——有展开点（光球圆心）时以它为原点，没有时取卡片左上角 (18, 18)。卡片 Web Animation 280ms `cubic-bezier(0.4, 0, 0.6, 1)`：`clip-path: circle()` 从最远角 +16px 缩到光球半径 16px，`scale` 1 → 0.94，透明度前 40% 保持 1、之后淡到 0（`fill: forwards`，卡片随后挂 `cardDissolving` 保持透明休眠）；各 `data-reveal` 行自下而上（dock 先走）每行错开 28ms，170ms 内淡出、向原点位移 3px 并模糊 1.5px，像一层层散开。系统开启"减少动态效果"时仍用 130ms 的 CSS `cardExit`。重新显示时清理函数取消这些动画，再播展开。
   - 光球：圆盘 32px，A 浅灰 + 文 靛蓝；悬停填充 `linear-gradient(145deg, #7479F7, #5B4FE9 52%, #7C4DEB)`、图标转白。阴影只用柔和的三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
 
 ---
@@ -344,7 +346,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 4. **⚠️ 透明无边框窗口尺寸同步**
    - 修改 `ThumbWindow` 圆球大小时，须同时核对：`ThumbWindow.tsx` 的 `DISC`（圆盘直径）、`windows.rs` 的 `THUMB_WINDOW_LOGICAL_SIZE`（窗口须容下"圆盘 × 悬停放大 + 最远阴影"，否则又会出现方形裁切边）、`mouse_hook.rs` 的 `ORB_LOGICAL_SIZE`（命中区，略大于圆盘）/ `ORB_SIDE_OFFSET` / `ORB_LINE_OFFSET`、`InlineLookup.tsx` 的 `REVEAL_START_RADIUS`（展开起始半径 = 圆盘半径），并更新 `orb_origin` 的单元测试。
    - 光球的点击穿透靠 `WS_EX_LAYERED | WS_EX_TRANSPARENT`（实测 WebView2 在不设 `SetLayeredWindowAttributes` 的分层窗口里照常渲染）。**tao 在 `hide()` / `set_always_on_top()` 等调用里会按自己的标志位重写整个扩展样式**，把 `WS_EX_NOACTIVATE` 等全部抹掉——所以每次 `show_thumb` 都要重新 `apply_thumb_ex_style`，不能只在创建时设一次。
-   - 修改 `InlineLookup` 卡片外框 `padding`、骨架屏高度或最小宽度时，须同时检查 `windows.rs` 中的 `min_inner_size` / `max_inner_size`、`INLINE_SKELETON_HEIGHT` / `INLINE_MIN_WIDTH` / `INLINE_MAX_WIDTH`，以及 `InlineLookup.tsx` 的 `MIN_WIDTH` / `MAX_WIDTH` / `MIN_HEIGHT` / `MAX_HEIGHT`，确保底栏 4 个模式按钮 + 5 个操作图标在最小宽度（窗口 340 → 卡片约 316）下放得下、首帧定位与内容高度一致。
+   - 修改 `InlineLookup` 卡片外框 `padding`、骨架屏高度或最小宽度时，须同时检查 `windows.rs` 中的 `min_inner_size` / `max_inner_size`、`INLINE_SKELETON_HEIGHT` / `INLINE_MIN_WIDTH` / `INLINE_MAX_WIDTH`，以及 `InlineLookup.tsx` 的 `MIN_WIDTH` / `MAX_WIDTH` / `MIN_HEIGHT` / `MAX_HEIGHT`，确保 dock 一行（模式图标 + 语种徽章 + 紧凑思考芯片 + 最多 7 个 24px 操作图标）在最小宽度（窗口 340 → 卡片约 316）下放得下、首帧定位与内容高度一致；改动 dock 内容时同步核对 `COMPACT_DOCK_WIDTH` / `MIN_SOURCE_WIDTH`。
 5. **⚠️ 低级鼠标钩子回调必须极快**
    - `WH_MOUSE_LL` 回调里任何阻塞（Tauri 窗口查询会往返主线程、剪贴板、`SendInput`）都会拖慢全系统鼠标；超过 `LowLevelHooksTimeout` 后 Windows 会**静默摘掉钩子**，表现为"用着用着光球不出了"。新增逻辑一律放到 `mouse_hook.rs` 的 worker 线程。
    - `mouce` 的 `Drop` 不会卸载钩子，`bind_mouse_hook` 里用 `std::mem::forget` 让其与进程同寿，切勿重复调用。
@@ -352,7 +354,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
    - 依赖"文本类光标"：极少数用系统标准箭头选文字的程序（例如在网页正文左侧空白处开始拖选）只有在松开时光标回到 I 形才会出光球；快捷键取词不受影响。
    - 兼容模式（或 UI Automation 读不到的程序）下，目标程序自己的 Ctrl+C 仍会把选中文本记入 Win+V 剪贴板历史（我们只能给"还原"那次写入打排除标记）；智能模式下支持 TextPattern 的程序（记事本、Office、浏览器等）完全不碰剪贴板。
    - 三击：部分编辑器（Win11 记事本）第三击时光标已不是 I 形，所以文本光标判定按"整个连击序列"算（Phase C 修复）。改动光标判定时别把它退回到逐击判断。
-   - 黑名单按**按下点下方窗口**的进程判定（不是前台窗口）：跨程序拖选以起点为准。
+   - 黑名单按**按下点下方窗口**的进程判定（不是前台窗口）：跨程序拖选以起点为准。宿主窗口与内嵌子窗口的进程都会被检查，屏蔽宿主（如 wps.exe）会连带屏蔽它里面的所有组件。
    - 快捷键浮窗锚点：插入符矩形来自目标线程坐标，DPI 不感知的老程序在缩放屏上可能偏移；超出鼠标所在屏或高度超过半屏时自动退回鼠标定位。
 8. **⚠️ 懒创建窗口与隐藏页面**
    - 浮窗由第一次显示创建，Rust 发出的第一条事件会在页面监听前丢失：新增"显示时才需要的状态"要么放进 `LAST_INLINE_SHOWN` 这类可补取的位置，要么让页面挂载后主动拉取。

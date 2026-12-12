@@ -166,6 +166,8 @@ export interface ISettings {
     selectionReadMode?: 'smart' | 'compat'
     /** Close the inline popup after copying its result. */
     inlineAutoCloseAfterCopy?: boolean
+    /** Show a close button on the popup; it always shows while pinned. Default off. */
+    inlineShowCloseButton?: boolean
     /** The inline popup's width the user last chose, in logical pixels. */
     inlineLookupWidth?: number
     /** Process names (one per line) whose selections never show the orb. */

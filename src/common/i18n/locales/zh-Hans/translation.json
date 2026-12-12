@@ -313,7 +313,7 @@
     "Compatible": "兼容",
     "Smart reads the selection through accessibility and leaves the clipboard alone; it falls back to copying only when you click the icon. Compatible always copies the selection.": "智能：通过系统辅助功能读取选中文本，不动剪贴板；读不到时，点击悬浮图标才复制读取。兼容：始终通过复制读取选中文本。",
     "No selection icon in these apps": "在这些程序中不显示划词图标",
-    "One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.": "每行一个进程名，例如 game.exe、mstsc.exe。快捷键取词不受影响。",
+    "One process name per line, such as game.exe or mstsc.exe (WPS Spreadsheets is et.exe). The hotkey still works there.": "每行一个进程名，例如 game.exe、mstsc.exe（WPS 表格是 et.exe）。快捷键取词不受影响。",
     "Selection icon position": "划词图标位置",
     "Beside the selection": "选中文字旁",
     "At the mouse": "鼠标松开处",
@@ -329,5 +329,7 @@
     "Measured from the icon and the selected text.": "从图标和选中文字算起。",
     "Hide the icon when scrolling": "滚动滚轮时隐藏图标",
     "Hide the icon when typing": "按下键盘时隐藏图标",
-    "Hide the icon on a right or middle click": "右键或中键点击时隐藏图标"
+    "Hide the icon on a right or middle click": "右键或中键点击时隐藏图标",
+    "Show the close button on the popup": "浮窗显示关闭按钮",
+    "A click anywhere outside closes the popup. The button always shows while it is pinned.": "点击浮窗外任意处即可关闭；固定窗口时总会显示。"
 }

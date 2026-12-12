@@ -112,6 +112,9 @@ export async function getSettings(): Promise<ISettings> {
     if (settings.inlineAutoCloseAfterCopy === undefined || settings.inlineAutoCloseAfterCopy === null) {
         settings.inlineAutoCloseAfterCopy = false
     }
+    if (settings.inlineShowCloseButton === undefined || settings.inlineShowCloseButton === null) {
+        settings.inlineShowCloseButton = false
+    }
     if (settings.orbPosition !== 'cursor') {
         settings.orbPosition = 'selection'
     }

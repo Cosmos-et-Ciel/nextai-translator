@@ -135,6 +135,7 @@ const fields = {
     useCompactLookup: 'boolean',
     selectionReadMode: oneOf(['smart', 'compat']),
     inlineAutoCloseAfterCopy: 'boolean',
+    inlineShowCloseButton: 'boolean',
     inlineLookupWidth: 'number',
     selectionBlockedApps: 'string',
     orbPosition: oneOf(['selection', 'cursor']),

@@ -107,6 +107,15 @@ const useStyles = createUseStyles({
         '0%': { opacity: 0, transform: 'translateY(4px) scale(0.97)' },
         '100%': { opacity: 1, transform: 'translateY(0) scale(1)' },
     },
+    // The mode switcher unfolds from its icon to the right, and folds back.
+    '@keyframes railOpen': {
+        '0%': { clipPath: 'inset(0 calc(100% - 26px) 0 0 round 9px)', opacity: 0.4 },
+        '100%': { clipPath: 'inset(0 0 0 0 round 9px)', opacity: 1 },
+    },
+    '@keyframes railClose': {
+        '0%': { clipPath: 'inset(0 0 0 0 round 9px)', opacity: 1 },
+        '100%': { clipPath: 'inset(0 calc(100% - 26px) 0 0 round 9px)', opacity: 0 },
+    },
     '@keyframes popCheck': {
         '0%': { opacity: 0, transform: 'scale(0.6)' },
         '65%': { opacity: 1, transform: 'scale(1.15)' },
@@ -128,30 +137,39 @@ const useStyles = createUseStyles({
     'card': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
         return {
-            boxSizing: 'border-box',
-            position: 'relative',
-            display: 'flex',
-            flexDirection: 'column',
-            width: '100%',
-            minWidth: '272px',
-            maxWidth: '556px',
-            borderRadius: '16px',
-            overflow: 'hidden',
-            background: isDark
+            'boxSizing': 'border-box',
+            'position': 'relative',
+            'display': 'flex',
+            'flexDirection': 'column',
+            'width': '100%',
+            'minWidth': '272px',
+            'maxWidth': '556px',
+            'borderRadius': '16px',
+            'overflow': 'hidden',
+            'background': isDark
                 ? 'linear-gradient(180deg, rgba(26, 27, 34, 0.97) 0%, rgba(19, 20, 26, 0.97) 100%)'
                 : 'linear-gradient(180deg, rgba(255, 255, 255, 0.975) 0%, rgba(249, 250, 253, 0.97) 100%)',
-            border: isDark ? '1px solid rgba(255, 255, 255, 0.10)' : '1px solid rgba(15, 23, 42, 0.085)',
-            boxShadow: isDark
+            'border': isDark ? '1px solid rgba(255, 255, 255, 0.10)' : '1px solid rgba(15, 23, 42, 0.085)',
+            'boxShadow': isDark
                 ? '0 18px 42px -8px rgba(0, 0, 0, 0.65), 0 4px 14px -2px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
                 : '0 16px 36px -8px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
-            animation: '$cardEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards',
-            transformOrigin: 'top left',
+            'animation': '$cardEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards',
+            'transformOrigin': 'top left',
             // Segoe UI Variable Text (Windows 11) for Latin text, YaHei UI for
             // CJK: clearer mixed-script lines than one font for both.
-            fontFamily:
+            'fontFamily':
                 '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif',
-            WebkitFontSmoothing: 'antialiased',
-            MozOsxFontSmoothing: 'grayscale',
+            'WebkitFontSmoothing': 'antialiased',
+            'MozOsxFontSmoothing': 'grayscale',
+            // A quiet ring for keyboard focus only, never the browser's black
+            // outline after a click.
+            '& button': {
+                outline: 'none',
+            },
+            '& button:focus-visible': {
+                outline: `2px solid ${isDark ? 'rgba(165, 180, 252, 0.55)' : 'rgba(99, 102, 241, 0.45)'}`,
+                outlineOffset: '1px',
+            },
         }
     },
     // The reveal from the orb runs as a Web Animation instead.
@@ -160,6 +178,11 @@ const useStyles = createUseStyles({
     },
     'cardExiting': {
         animation: '$cardExit 130ms cubic-bezier(0.4, 0, 1, 1) forwards !important',
+    },
+    // The exit runs as a Web Animation; once it ends the card stays hidden.
+    'cardDissolving': {
+        animation: 'none !important',
+        opacity: 0,
     },
     'auroraBar': {
         position: 'absolute',
@@ -186,9 +209,9 @@ const useStyles = createUseStyles({
         pointerEvents: 'none',
         zIndex: 6,
     },
-    // Pin and close float in the card's top-right corner; the result's
-    // first line wraps around them (`cornerSpacer`). Over scrolled text
-    // their backing hides what is underneath.
+    // The close button (a setting, and always while pinned) floats in the
+    // card's top-right corner; the result's first line wraps around it
+    // (`cornerSpacer`). Over scrolled text its backing hides what is under.
     'cornerActions': (props: IThemedStyleProps) => ({
         position: 'absolute',
         top: '7px',
@@ -203,18 +226,9 @@ const useStyles = createUseStyles({
     }),
     'cornerSpacer': {
         float: 'right',
-        width: '42px',
+        width: '22px',
         height: '18px',
         marginLeft: '6px',
-    },
-    // The footer's empty space moves the window; a double click opens the
-    // full translator.
-    'footerSpacer': {
-        flex: 1,
-        alignSelf: 'stretch',
-        minWidth: '8px',
-        cursor: 'move',
-        touchAction: 'none',
     },
     'modeTrack': (props: IThemedStyleProps) => ({
         position: 'relative',
@@ -267,6 +281,40 @@ const useStyles = createUseStyles({
         color: `${props.themeType === 'dark' ? '#ffffff' : '#1e1b4b'} !important`,
         fontWeight: 600,
     }),
+    'modeWrap': {
+        position: 'relative',
+        display: 'inline-flex',
+        flexShrink: 0,
+    },
+    // The four modes, unfolded over the row from the mode icon.
+    'modeRail': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'position': 'absolute',
+            'left': 0,
+            'top': '50%',
+            'transform': 'translateY(-50%)',
+            'zIndex': 25,
+            'whiteSpace': 'nowrap',
+            'background': `${isDark ? 'rgb(34, 35, 44)' : 'rgb(243, 244, 247)'} !important`,
+            'boxShadow': isDark
+                ? '0 6px 18px -6px rgba(0, 0, 0, 0.7), 0 1px 3px rgba(0, 0, 0, 0.35)'
+                : '0 6px 18px -6px rgba(15, 23, 42, 0.22), 0 1px 3px rgba(15, 23, 42, 0.06)',
+            'animation': '$railOpen 260ms cubic-bezier(0.16, 1, 0.3, 1)',
+            '& svg': {
+                flexShrink: 0,
+            },
+        }
+    },
+    'modeRailClosing': {
+        animation: '$railClose 150ms cubic-bezier(0.4, 0, 1, 1) forwards !important',
+        pointerEvents: 'none',
+    },
+    'modeTabInner': {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+    },
     'iconBtn': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
         return {
@@ -303,18 +351,12 @@ const useStyles = createUseStyles({
     'pinIconPinned': {
         transform: 'rotate(0deg)',
     },
-    // One quiet line under the result: the source text, the language pair
-    // and the thinking time. Panels for the full source and the reasoning
-    // open beneath it.
-    'metaBar': {
-        position: 'relative',
-        padding: '0 14px 10px 16px',
-    },
-    'metaRow': {
+    // Panels for the full source and the reasoning open above the dock.
+    'dockPanels': {
         display: 'flex',
-        alignItems: 'center',
+        flexDirection: 'column',
         gap: '6px',
-        minHeight: '22px',
+        padding: '0 12px 6px',
     },
     'metaSource': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
@@ -339,8 +381,12 @@ const useStyles = createUseStyles({
             },
         }
     },
+    'metaSourceHidden': {
+        visibility: 'hidden',
+    },
     'metaSpacer': {
         flex: 1,
+        alignSelf: 'stretch',
     },
     'metaPanel': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
@@ -348,7 +394,6 @@ const useStyles = createUseStyles({
             display: 'flex',
             alignItems: 'flex-start',
             gap: '8px',
-            marginTop: '6px',
             padding: '6px 10px',
             maxHeight: '96px',
             overflowY: 'auto',
@@ -443,8 +488,8 @@ const useStyles = createUseStyles({
         const isDark = props.themeType === 'dark'
         return {
             position: 'absolute',
-            right: '10px',
-            bottom: 'calc(100% - 6px)',
+            left: '8px',
+            bottom: '100%',
             zIndex: 30,
             display: 'grid',
             gridTemplateColumns: 'repeat(5, minmax(44px, auto))',
@@ -456,7 +501,7 @@ const useStyles = createUseStyles({
             boxShadow: isDark
                 ? '0 12px 30px -8px rgba(0, 0, 0, 0.7), 0 3px 10px -2px rgba(0, 0, 0, 0.4)'
                 : '0 12px 30px -8px rgba(15, 23, 42, 0.22), 0 3px 10px -2px rgba(15, 23, 42, 0.08)',
-            transformOrigin: 'bottom right',
+            transformOrigin: 'bottom center',
             animation: '$menuUp 160ms cubic-bezier(0.16, 1, 0.3, 1)',
             cursor: 'default',
         }
@@ -814,23 +859,20 @@ const useStyles = createUseStyles({
             },
         }
     },
-    'footer': (props: IThemedStyleProps) => {
-        const isDark = props.themeType === 'dark'
-        return {
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '6px',
-            padding: '6px 8px 7px 8px',
-            borderTop: `1px solid ${isDark ? 'rgba(255,255,255,0.055)' : 'rgba(15,23,42,0.055)'}`,
-            background: isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(15, 23, 42, 0.015)',
-            userSelect: 'none',
-        }
-    },
-    'footerRight': {
+    // One row under the result: modes, the source, the language pair, the
+    // thinking time and the actions. Its empty space moves the window.
+    'dock': {
+        position: 'relative',
         display: 'flex',
         alignItems: 'center',
-        gap: '1px',
+        gap: '4px',
+        minHeight: '26px',
+        padding: '0 6px 7px 8px',
+        userSelect: 'none',
+    },
+    'dockActions': {
+        display: 'flex',
+        alignItems: 'center',
         flexShrink: 0,
     },
     'utilBtn': (props: IThemedStyleProps) => {
@@ -840,7 +882,8 @@ const useStyles = createUseStyles({
             'alignItems': 'center',
             'justifyContent': 'center',
             'gap': '4px',
-            'width': '26px',
+            'flexShrink': 0,
+            'width': '24px',
             'height': '26px',
             'padding': 0,
             'borderRadius': '8px',
@@ -857,6 +900,18 @@ const useStyles = createUseStyles({
             },
             '&:active': {
                 transform: 'scale(0.93)',
+            },
+        }
+    },
+    // The mode icon reads as a switch: a faint well, in the accent colour.
+    'modeBtn': (props: IThemedStyleProps) => {
+        const isDark = props.themeType === 'dark'
+        return {
+            'width': '26px !important',
+            'background': `${isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.045)'} !important`,
+            'color': `${isDark ? '#c7d2fe' : '#4f46e5'} !important`,
+            '&:hover': {
+                background: `${isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.08)'} !important`,
             },
         }
     },
@@ -973,6 +1028,57 @@ function PlainResult({
     )
 }
 
+/** The icon of each popup mode: the switcher folds into the current one. */
+function ModeIcon({ mode, size = 14 }: { mode: string; size?: number }) {
+    const props = {
+        'width': size,
+        'height': size,
+        'viewBox': '0 0 24 24',
+        'fill': 'none',
+        'stroke': 'currentColor',
+        'strokeWidth': 1.9,
+        'strokeLinecap': 'round' as const,
+        'strokeLinejoin': 'round' as const,
+        'aria-hidden': true,
+    }
+    switch (mode) {
+        case 'polishing':
+            return (
+                <svg {...props}>
+                    <path d='M12 20h9' />
+                    <path d='M16.38 3.62a1 1 0 0 1 3 3L7.37 18.64a2 2 0 0 1-.86.5l-2.87.84a.5.5 0 0 1-.62-.62l.84-2.87a2 2 0 0 1 .5-.86z' />
+                </svg>
+            )
+        case 'summarize':
+            return (
+                <svg {...props}>
+                    <line x1='4' y1='6' x2='20' y2='6' />
+                    <line x1='4' y1='12' x2='15' y2='12' />
+                    <line x1='4' y1='18' x2='17' y2='18' />
+                </svg>
+            )
+        case 'analyze':
+            return (
+                <svg {...props}>
+                    <path d='M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5' />
+                    <path d='M9 18h6' />
+                    <path d='M10 22h4' />
+                </svg>
+            )
+        default:
+            return (
+                <svg {...props}>
+                    <path d='m5 8 6 6' />
+                    <path d='m4 14 6-6 2-3' />
+                    <path d='M2 5h12' />
+                    <path d='M7 2h1' />
+                    <path d='m22 22-5-10-5 10' />
+                    <path d='M14 18h6' />
+                </svg>
+            )
+    }
+}
+
 /**
  * The reasoning, folded into a chip on the meta line: "思考中 2.4s" while
  * the model thinks, "已思考 3.1s" after. It opens the reasoning panel under
@@ -986,6 +1092,7 @@ function ThinkingChip({
     onToggle,
     className,
     activeClassName,
+    compact = false,
 }: {
     startedAt: number
     endedAt?: number
@@ -994,6 +1101,8 @@ function ThinkingChip({
     onToggle?: () => void
     className: string
     activeClassName: string
+    /** A narrow dock shows only the seconds; the tooltip says the rest. */
+    compact?: boolean
 }) {
     const active = endedAt === undefined && loading
     const [now, setNow] = useState(() => Date.now())
@@ -1010,12 +1119,14 @@ function ThinkingChip({
             onClick={onToggle}
             disabled={!onToggle}
             aria-expanded={onToggle ? open : undefined}
-            title={onToggle ? (open ? '收起思考过程' : '查看思考过程') : undefined}
+            title={`${active ? '思考中' : '已思考'} ${seconds}s${
+                onToggle ? (open ? ' · 点击收起思考过程' : ' · 点击查看思考过程') : ''
+            }`}
         >
             <svg width='10' height='10' viewBox='0 0 24 24' fill='currentColor' aria-hidden='true'>
                 <path d='M12 2.5l2.3 6.6 6.7 2.4-6.7 2.4L12 20.5l-2.3-6.6L3 11.5l6.7-2.4z' />
             </svg>
-            <span>{active ? `思考中 ${seconds}s` : `已思考 ${seconds}s`}</span>
+            <span>{compact ? `${seconds}s` : active ? `思考中 ${seconds}s` : `已思考 ${seconds}s`}</span>
         </button>
     )
 }
@@ -1050,6 +1161,20 @@ const FRAME_PADDING = 12
 const REVEAL_START_RADIUS = 16
 const REVEAL_DURATION = 460
 const REVEAL_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)'
+/**
+ * Closing folds the card back into the point it unfolded from (the top-left
+ * corner when it has none): the circle shrinks to the orb's size while the
+ * card scales down, its rows dissolving first, bottom to top. The popup
+ * window waits this long before hiding (`InlineLookupWindow`'s EXIT_MS).
+ */
+export const DISSOLVE_DURATION = 280
+const DISSOLVE_EASING = 'cubic-bezier(0.4, 0, 0.6, 1)'
+const DISSOLVE_FALLBACK_ORIGIN = { x: 18, y: 18, fromBottom: false }
+/** Below this dock width the thinking chip shows only its seconds. */
+const COMPACT_DOCK_WIDTH = 420
+/** The source excerpt hides when the dock leaves it less room than this. */
+const MIN_SOURCE_WIDTH = 56
+const RAIL_CLOSE_MS = 150
 
 /**
  * Where the card unfolds from, in its own CSS pixels: x from its left, y
@@ -1183,6 +1308,14 @@ export function InlineLookup({
     const [retryingSpin, setRetryingSpin] = useState(false)
     const [langMenuOpen, setLangMenuOpen] = useState(false)
     const [errorDetailsOpen, setErrorDetailsOpen] = useState(false)
+    const [railState, setRailState] = useState<'closed' | 'open' | 'closing'>('closed')
+    const railTimerRef = useRef<number | undefined>()
+    const dockRef = useRef<HTMLDivElement>(null)
+    const sourceRef = useRef<HTMLButtonElement>(null)
+    const langBadgeRef = useRef<HTMLButtonElement>(null)
+    const langMenuRef = useRef<HTMLDivElement>(null)
+    const [compactDock, setCompactDock] = useState(false)
+    const [sourceFits, setSourceFits] = useState(true)
     // A popup placed above the selection keeps its card against the window's
     // bottom edge, so a window taller than the card never opens a gap there.
     const [alignBottom, setAlignBottom] = useState(false)
@@ -1198,6 +1331,12 @@ export function InlineLookup({
     useEffect(() => {
         setErrorDetailsOpen(false)
     }, [errorMessage])
+
+    useEffect(() => {
+        window.clearTimeout(railTimerRef.current)
+        setRailState('closed')
+    }, [enterTick, refreshTick, originalText])
+    useEffect(() => () => window.clearTimeout(railTimerRef.current), [])
 
     useEffect(() => {
         const localization = i18n as unknown as {
@@ -1221,6 +1360,10 @@ export function InlineLookup({
 
     // Measure active tab to drive the spring-animated sliding pill indicator
     useLayoutEffect(() => {
+        if (railState === 'closed') {
+            setIndicatorStyle((prev) => (prev.ready ? { ...prev, ready: false } : prev))
+            return
+        }
         const btn = tabRefs.current[activeMode]
         if (!btn) return
         setIndicatorStyle({
@@ -1228,7 +1371,53 @@ export function InlineLookup({
             width: btn.offsetWidth,
             ready: true,
         })
-    }, [activeMode, enterTick])
+    }, [activeMode, enterTick, railState])
+
+    // The mode switcher: an icon that unfolds into the four modes. Picking
+    // another mode lets the pill slide there before the rail folds away.
+    const closeRail = useCallback((delay = 0) => {
+        window.clearTimeout(railTimerRef.current)
+        railTimerRef.current = window.setTimeout(() => {
+            setRailState((state) => (state === 'open' ? 'closing' : state))
+            railTimerRef.current = window.setTimeout(() => setRailState('closed'), RAIL_CLOSE_MS)
+        }, delay)
+    }, [])
+    const toggleRail = useCallback(() => {
+        if (railState === 'open') {
+            closeRail()
+            return
+        }
+        window.clearTimeout(railTimerRef.current)
+        setLangMenuOpen(false)
+        setRailState('open')
+    }, [railState, closeRail])
+    const chooseMode = useCallback(
+        (mode: string) => {
+            if (mode !== activeMode) onSwitchMode?.(mode)
+            closeRail(mode === activeMode ? 0 : 320)
+        },
+        [activeMode, onSwitchMode, closeRail]
+    )
+    useEffect(() => {
+        if (railState !== 'open') return
+        const onDown = (e: MouseEvent) => {
+            if (!(e.target as HTMLElement | null)?.closest('[data-mode-rail]')) closeRail()
+        }
+        document.addEventListener('mousedown', onDown)
+        return () => document.removeEventListener('mousedown', onDown)
+    }, [railState, closeRail])
+
+    // The language menu opens above its badge, kept inside the card.
+    useLayoutEffect(() => {
+        const menu = langMenuRef.current
+        const badge = langBadgeRef.current
+        const dock = dockRef.current
+        if (!langMenuOpen || !menu || !badge || !dock) return
+        const centre = badge.offsetLeft + badge.offsetWidth / 2
+        const left = Math.max(6, Math.min(centre - menu.offsetWidth / 2, dock.clientWidth - menu.offsetWidth - 6))
+        menu.style.left = `${left}px`
+        menu.style.transformOrigin = `${centre - left}px 100%`
+    }, [langMenuOpen])
 
     // Fit the transparent window to the card as its content changes. Width is
     // the user's; height follows the content. A popup placed below the
@@ -1456,6 +1645,63 @@ export function InlineLookup({
         return () => animations.forEach((animation) => animation.cancel())
     }, [enterTick, reveal])
 
+    // Closing dissolves the card back into where it unfolded from.
+    const revealRef = useRef(reveal)
+    revealRef.current = reveal
+    const enterTickRef = useRef(enterTick)
+    enterTickRef.current = enterTick
+    const dissolve = exiting && !prefersReducedMotion()
+    useLayoutEffect(() => {
+        const card = cardRef.current
+        if (!exiting || !card || enterTickRef.current === 0 || typeof card.animate !== 'function') return
+        if (prefersReducedMotion()) return
+        const origin = revealRef.current ?? DISSOLVE_FALLBACK_ORIGIN
+        const width = card.offsetWidth
+        const height = card.offsetHeight
+        const y = origin.fromBottom ? height + origin.y : origin.y
+        const radius =
+            Math.max(
+                Math.hypot(origin.x, y),
+                Math.hypot(width - origin.x, y),
+                Math.hypot(origin.x, height - y),
+                Math.hypot(width - origin.x, height - y)
+            ) + 16
+        const at = `${origin.x}px ${origin.fromBottom ? `calc(100% + ${origin.y}px)` : `${origin.y}px`}`
+        card.style.transformOrigin = at
+        const animations = [
+            card.animate(
+                [
+                    { clipPath: `circle(${radius}px at ${at})`, transform: 'scale(1)', opacity: 1 },
+                    { opacity: 1, offset: 0.4 },
+                    { clipPath: `circle(${REVEAL_START_RADIUS}px at ${at})`, transform: 'scale(0.94)', opacity: 0 },
+                ],
+                { duration: DISSOLVE_DURATION, easing: DISSOLVE_EASING, fill: 'forwards' }
+            ),
+        ]
+        const rows = Array.from(card.querySelectorAll<HTMLElement>(':scope > [data-reveal]'))
+        rows.forEach((row, index) => {
+            animations.push(
+                row.animate(
+                    [
+                        { opacity: 1, transform: 'translateY(0)', filter: 'blur(0px)' },
+                        {
+                            opacity: 0,
+                            transform: `translateY(${origin.fromBottom ? 3 : -3}px)`,
+                            filter: 'blur(1.5px)',
+                        },
+                    ],
+                    {
+                        duration: 170,
+                        delay: (rows.length - 1 - index) * 28,
+                        easing: 'cubic-bezier(0.4, 0, 1, 1)',
+                        fill: 'forwards',
+                    }
+                )
+            )
+        })
+        return () => animations.forEach((animation) => animation.cancel())
+    }, [exiting])
+
     const handleResize = useCallback(
         async (direction: 'North' | 'South' | 'East' | 'West' | 'SouthEast') => {
             if (!isDesktop) return
@@ -1502,9 +1748,15 @@ export function InlineLookup({
     // - Ctrl/Cmd+Shift+Enter: replace the selected text with the result
     // - Alt+1..4: switch between 翻译 / 润色 / 总结 / 解释
     // - Ctrl/Cmd+Enter: expand into the full translator window
-    // - Esc: close the language menu first, then the popup
+    // - Esc: fold the mode switcher or close the language menu first, then the popup
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && railState === 'open') {
+                e.preventDefault()
+                e.stopImmediatePropagation()
+                closeRail()
+                return
+            }
             if (e.key === 'Escape' && langMenuOpen) {
                 e.preventDefault()
                 e.stopImmediatePropagation()
@@ -1540,9 +1792,11 @@ export function InlineLookup({
                 }
             }
         }
-        document.addEventListener('keydown', onKeyDown)
-        return () => document.removeEventListener('keydown', onKeyDown)
-    }, [translatedText, handleCopy, onExpand, onSwitchMode, langMenuOpen, canReplace, onReplace])
+        // Capture: runs before the popup window's own Esc (close) handler on
+        // the document, however often this effect re-registers.
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+    }, [translatedText, handleCopy, onExpand, onSwitchMode, langMenuOpen, canReplace, onReplace, railState, closeRail])
 
     // Follow the end of a streaming result, until the user scrolls up.
     const resultRef = useRef<HTMLDivElement>(null)
@@ -1561,7 +1815,7 @@ export function InlineLookup({
         if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight
     }, [translatedText, reasoning, isLoading])
 
-    // The footer's empty space moves the window only after the pointer
+    // The dock's empty space moves the window only after the pointer
     // travels 3px, so a double click (expand) is never swallowed by a drag.
     const handleDragMouseDown = useCallback(
         (e: React.MouseEvent) => {
@@ -1664,9 +1918,29 @@ export function InlineLookup({
     const showSkeleton = isLoading && !translatedText
     const showError = !isLoading && Boolean(errorMessage) && !translatedText
     const thinkingNow = hasThinking && thinkingEndedAt === undefined && isLoading
-    const showCorner = Boolean(onTogglePin || onClose)
+    // No close button by default on the desktop (a click outside closes the
+    // popup); it shows when the setting asks for it, and always while pinned.
+    // The browser extension keeps it.
+    const showCorner = Boolean(onClose) && (!isDesktop || Boolean(settings.inlineShowCloseButton) || pinned)
     // A dictionary entry starts with the word itself.
     const showSourceInMeta = Boolean(trimmedSource) && !isWordMode
+
+    // The dock decides what fits: the thinking chip drops its words below
+    // COMPACT_DOCK_WIDTH, and the source excerpt hides when squeezed.
+    useLayoutEffect(() => {
+        const dock = dockRef.current
+        if (!dock || typeof ResizeObserver === 'undefined') return
+        const measure = () => {
+            setCompactDock(dock.clientWidth < COMPACT_DOCK_WIDTH)
+            const source = sourceRef.current
+            setSourceFits(!source || source.offsetWidth >= MIN_SOURCE_WIDTH)
+        }
+        measure()
+        const observer = new ResizeObserver(measure)
+        observer.observe(dock)
+        if (sourceRef.current) observer.observe(sourceRef.current)
+        return () => observer.disconnect()
+    }, [showSourceInMeta, enterTick])
 
     const renderLongText = (chars: number) => (
         <div className={styles.noticeBox}>
@@ -1757,7 +2031,7 @@ export function InlineLookup({
                     key={enterTick}
                     ref={cardRef}
                     className={`${styles.card} ${reveal ? styles.cardRevealing : ''} ${
-                        exiting ? styles.cardExiting : ''
+                        dissolve ? styles.cardDissolving : exiting ? styles.cardExiting : ''
                     }`}
                 >
                     {/* Streaming Aurora Ribbon */}
@@ -1779,34 +2053,9 @@ export function InlineLookup({
                         </>
                     )}
 
-                    {/* Pin and close, floating in the top-right corner */}
+                    {/* Close, floating in the top-right corner (a setting, or pinned) */}
                     {showCorner && (
                         <div data-reveal='' className={styles.cornerActions}>
-                            {onTogglePin && (
-                                <button
-                                    type='button'
-                                    className={`${styles.iconBtn} ${pinned ? styles.iconBtnActive : ''}`}
-                                    onClick={onTogglePin}
-                                    title={pinned ? '取消置顶' : '置顶固定窗口'}
-                                    aria-label='Pin'
-                                    aria-pressed={pinned}
-                                >
-                                    <svg
-                                        className={`${styles.pinIcon} ${pinned ? styles.pinIconPinned : ''}`}
-                                        width='14'
-                                        height='14'
-                                        viewBox='0 0 24 24'
-                                        fill={pinned ? 'currentColor' : 'none'}
-                                        stroke='currentColor'
-                                        strokeWidth='1.9'
-                                        strokeLinecap='round'
-                                        strokeLinejoin='round'
-                                    >
-                                        <path d='M12 17v5' />
-                                        <path d='M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' />
-                                    </svg>
-                                </button>
-                            )}
                             {onClose && (
                                 <button
                                     type='button'
@@ -1880,85 +2129,9 @@ export function InlineLookup({
                         )}
                     </div>
 
-                    {/* Meta line: source · language pair · thinking time */}
-                    {(showSourceInMeta || langPairText || hasThinking) && (
-                        <div data-reveal='' className={styles.metaBar}>
-                            <div className={styles.metaRow}>
-                                {showSourceInMeta ? (
-                                    <button
-                                        type='button'
-                                        className={styles.metaSource}
-                                        onClick={() => setSourceExpanded((prev) => !prev)}
-                                        title={sourceExpanded ? '收起原文' : '查看完整原文'}
-                                        aria-expanded={sourceExpanded}
-                                    >
-                                        {trimmedSource}
-                                    </button>
-                                ) : (
-                                    <span className={styles.metaSpacer} />
-                                )}
-                                {langPairText &&
-                                    (showLangMenuButton ? (
-                                        <button
-                                            type='button'
-                                            data-lang-menu
-                                            className={`${styles.langBadge} ${styles.langBadgeBtn} ${
-                                                langMenuOpen ? styles.langBadgeOpen : ''
-                                            }`}
-                                            onClick={() => setLangMenuOpen((v) => !v)}
-                                            title='切换目标语言'
-                                            aria-haspopup='menu'
-                                            aria-expanded={langMenuOpen}
-                                        >
-                                            <span>{langPairText}</span>
-                                            <svg
-                                                width='9'
-                                                height='9'
-                                                viewBox='0 0 24 24'
-                                                fill='none'
-                                                stroke='currentColor'
-                                                strokeWidth='2.8'
-                                                strokeLinecap='round'
-                                                strokeLinejoin='round'
-                                            >
-                                                <polyline points='6 9 12 15 18 9' />
-                                            </svg>
-                                        </button>
-                                    ) : (
-                                        <span className={styles.langBadge}>{langPairText}</span>
-                                    ))}
-                                {hasThinking && thinkingStartedAt !== undefined && (
-                                    <ThinkingChip
-                                        startedAt={thinkingStartedAt}
-                                        endedAt={thinkingEndedAt}
-                                        loading={isLoading}
-                                        open={reasoningOpen}
-                                        onToggle={reasoning.trim() ? () => setReasoningOpen((v) => !v) : undefined}
-                                        className={styles.thinkChip}
-                                        activeClassName={styles.thinkChipActive}
-                                    />
-                                )}
-                            </div>
-                            {langMenuOpen && showLangMenuButton && (
-                                <div className={styles.langMenu} data-lang-menu role='menu'>
-                                    {QUICK_TARGET_LANGS.map((lang) => (
-                                        <button
-                                            key={lang}
-                                            type='button'
-                                            role='menuitem'
-                                            className={`${styles.langOption} ${
-                                                lang === targetLang ? styles.langOptionActive : ''
-                                            }`}
-                                            onClick={() => {
-                                                setLangMenuOpen(false)
-                                                onSetTargetLang?.(lang)
-                                            }}
-                                        >
-                                            {shortLangLabel(lang)}
-                                        </button>
-                                    ))}
-                                </div>
-                            )}
+                    {/* Panels for the full source and the reasoning, above the dock */}
+                    {((sourceExpanded && showSourceInMeta) || (reasoningOpen && reasoning.trim())) && (
+                        <div className={styles.dockPanels}>
                             {sourceExpanded && showSourceInMeta && (
                                 <div className={styles.metaPanel}>
                                     <div className={styles.metaPanelText}>{trimmedSource}</div>
@@ -1978,49 +2151,136 @@ export function InlineLookup({
                                     )}
                                 </div>
                             )}
+
                             {reasoningOpen && reasoning.trim() && (
                                 <div className={`${styles.metaPanel} ${styles.thinkPanel}`}>{reasoning.trim()}</div>
                             )}
                         </div>
                     )}
 
-                    {/* Footer: modes · drag space · actions */}
+                    {/* Dock: modes · source · language pair · thinking · actions, in one row */}
                     <div
                         data-reveal=''
-                        className={styles.footer}
+                        ref={dockRef}
+                        className={styles.dock}
                         onMouseDown={handleDragMouseDown}
                         onDoubleClick={handleDragDoubleClick}
                     >
-                        <div className={styles.modeTrack}>
-                            <div
-                                className={styles.modeIndicator}
-                                style={{
-                                    transform: `translateX(${indicatorStyle.left}px)`,
-                                    width: `${indicatorStyle.width}px`,
-                                    opacity: indicatorStyle.ready ? 1 : 0,
-                                }}
-                            />
-                            {MINIMAL_MODES.map((item) => {
-                                const isActive = item.mode === activeMode
-                                return (
-                                    <button
-                                        key={item.mode}
-                                        ref={(el) => {
-                                            tabRefs.current[item.mode] = el
+                        <div className={styles.modeWrap} data-mode-rail=''>
+                            <button
+                                type='button'
+                                className={`${styles.utilBtn} ${styles.modeBtn}`}
+                                onClick={toggleRail}
+                                title={`${activeModeItem.label} · 切换模式 (Alt+1~4)`}
+                                aria-label='Switch mode'
+                                aria-haspopup='menu'
+                                aria-expanded={railState === 'open'}
+                            >
+                                <ModeIcon mode={activeMode} />
+                            </button>
+                            {railState !== 'closed' && (
+                                <div
+                                    className={`${styles.modeTrack} ${styles.modeRail} ${
+                                        railState === 'closing' ? styles.modeRailClosing : ''
+                                    }`}
+                                    role='menu'
+                                    data-no-drag=''
+                                >
+                                    <div
+                                        className={styles.modeIndicator}
+                                        style={{
+                                            transform: `translateX(${indicatorStyle.left}px)`,
+                                            width: `${indicatorStyle.width}px`,
+                                            opacity: indicatorStyle.ready ? 1 : 0,
                                         }}
-                                        type='button'
-                                        className={`${styles.modeTab} ${isActive ? styles.modeTabActive : ''}`}
-                                        onClick={() => onSwitchMode?.(item.mode)}
-                                    >
-                                        {item.label}
-                                    </button>
-                                )
-                            })}
+                                    />
+                                    {MINIMAL_MODES.map((item, index) => {
+                                        const isActive = item.mode === activeMode
+                                        return (
+                                            <button
+                                                key={item.mode}
+                                                ref={(el) => {
+                                                    tabRefs.current[item.mode] = el
+                                                }}
+                                                type='button'
+                                                role='menuitemradio'
+                                                aria-checked={isActive}
+                                                className={`${styles.modeTab} ${isActive ? styles.modeTabActive : ''}`}
+                                                onClick={() => chooseMode(item.mode)}
+                                                title={`Alt+${index + 1}`}
+                                            >
+                                                <span className={styles.modeTabInner}>
+                                                    <ModeIcon mode={item.mode} size={12} />
+                                                    {item.label}
+                                                </span>
+                                            </button>
+                                        )
+                                    })}
+                                </div>
+                            )}
                         </div>
 
-                        <div className={styles.footerSpacer} title='拖动移动窗口，双击展开完整界面' />
+                        {showSourceInMeta ? (
+                            <button
+                                ref={sourceRef}
+                                type='button'
+                                className={`${styles.metaSource} ${sourceFits ? '' : styles.metaSourceHidden}`}
+                                onClick={() => setSourceExpanded((prev) => !prev)}
+                                title={sourceExpanded ? '收起原文' : '查看完整原文'}
+                                aria-expanded={sourceExpanded}
+                                tabIndex={sourceFits ? undefined : -1}
+                            >
+                                {trimmedSource}
+                            </button>
+                        ) : (
+                            <span className={styles.metaSpacer} />
+                        )}
+                        {langPairText &&
+                            (showLangMenuButton ? (
+                                <button
+                                    type='button'
+                                    ref={langBadgeRef}
+                                    data-lang-menu
+                                    className={`${styles.langBadge} ${styles.langBadgeBtn} ${
+                                        langMenuOpen ? styles.langBadgeOpen : ''
+                                    }`}
+                                    onClick={() => setLangMenuOpen((v) => !v)}
+                                    title='切换目标语言'
+                                    aria-haspopup='menu'
+                                    aria-expanded={langMenuOpen}
+                                >
+                                    <span>{langPairText}</span>
+                                    <svg
+                                        width='9'
+                                        height='9'
+                                        viewBox='0 0 24 24'
+                                        fill='none'
+                                        stroke='currentColor'
+                                        strokeWidth='2.8'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <polyline points='6 9 12 15 18 9' />
+                                    </svg>
+                                </button>
+                            ) : (
+                                <span className={styles.langBadge}>{langPairText}</span>
+                            ))}
 
-                        <div className={styles.footerRight}>
+                        {hasThinking && thinkingStartedAt !== undefined && (
+                            <ThinkingChip
+                                startedAt={thinkingStartedAt}
+                                endedAt={thinkingEndedAt}
+                                loading={isLoading}
+                                open={reasoningOpen}
+                                onToggle={reasoning.trim() ? () => setReasoningOpen((v) => !v) : undefined}
+                                className={styles.thinkChip}
+                                activeClassName={styles.thinkChipActive}
+                                compact={compactDock}
+                            />
+                        )}
+
+                        <div className={styles.dockActions}>
                             <button
                                 type='button'
                                 className={`${styles.utilBtn} ${copied ? styles.copiedState : ''}`}
@@ -2144,6 +2404,32 @@ export function InlineLookup({
                                 </div>
                             )}
 
+                            {onTogglePin && (
+                                <button
+                                    type='button'
+                                    className={`${styles.utilBtn} ${pinned ? styles.iconBtnActive : ''}`}
+                                    onClick={onTogglePin}
+                                    title={pinned ? '取消固定' : '固定窗口（点别处不再关闭）'}
+                                    aria-label='Pin'
+                                    aria-pressed={pinned}
+                                >
+                                    <svg
+                                        className={`${styles.pinIcon} ${pinned ? styles.pinIconPinned : ''}`}
+                                        width='13'
+                                        height='13'
+                                        viewBox='0 0 24 24'
+                                        fill={pinned ? 'currentColor' : 'none'}
+                                        stroke='currentColor'
+                                        strokeWidth='1.9'
+                                        strokeLinecap='round'
+                                        strokeLinejoin='round'
+                                    >
+                                        <path d='M12 17v5' />
+                                        <path d='M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z' />
+                                    </svg>
+                                </button>
+                            )}
+
                             {onExpand && (
                                 <button
                                     type='button'
@@ -2168,6 +2454,26 @@ export function InlineLookup({
                                 </button>
                             )}
                         </div>
+                        {langMenuOpen && showLangMenuButton && (
+                            <div ref={langMenuRef} className={styles.langMenu} data-lang-menu role='menu'>
+                                {QUICK_TARGET_LANGS.map((lang) => (
+                                    <button
+                                        key={lang}
+                                        type='button'
+                                        role='menuitem'
+                                        className={`${styles.langOption} ${
+                                            lang === targetLang ? styles.langOptionActive : ''
+                                        }`}
+                                        onClick={() => {
+                                            setLangMenuOpen(false)
+                                            onSetTargetLang?.(lang)
+                                        }}
+                                    >
+                                        {shortLangLabel(lang)}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
                     </div>
                 </div>
             </div>

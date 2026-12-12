@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { emitTo, listen, type Event, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { InlineLookup, type InlinePlacement } from '../../common/components/InlineLookup'
+import { DISSOLVE_DURATION, InlineLookup, type InlinePlacement } from '../../common/components/InlineLookup'
 import { setupAnalysis } from '../../common/analysis'
 import { commands } from '../bindings'
 import '../../common/i18n.js'
@@ -54,7 +54,8 @@ interface ShownPayload {
     sourceEditable?: boolean
 }
 
-const EXIT_MS = 125
+/** The card dissolves for this long before the window hides. */
+const EXIT_MS = DISSOLVE_DURATION + 10
 const PENDING_TIMEOUT_MS = 2000
 
 export function InlineLookupWindow() {

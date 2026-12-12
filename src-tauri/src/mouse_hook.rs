@@ -460,9 +460,9 @@ fn blocked_app_at(x: i32, y: i32) -> bool {
     else {
         return false;
     };
-    platform::process_name_at(x, y)
-        .map(|name| is_blocked_app(&name, &list))
-        .unwrap_or(false)
+    platform::process_names_at(x, y)
+        .iter()
+        .any(|name| is_blocked_app(name, &list))
 }
 
 /// Whether `process` (an executable's file name) is on `list`: names
@@ -931,8 +931,8 @@ mod platform {
     use ::windows::Win32::UI::WindowsAndMessaging::{
         GetAncestor, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
         GetWindowThreadProcessId, IsWindow, LoadCursorW, SendMessageTimeoutW, SetForegroundWindow,
-        WindowFromPoint, CURSORINFO, GA_ROOT, HTCLIENT, SMTO_ABORTIFHUNG, SM_CXDOUBLECLK,
-        SM_CYDOUBLECLK, WM_NCHITTEST,
+        WindowFromPoint, CURSORINFO, GA_PARENT, GA_ROOT, HTCLIENT, SMTO_ABORTIFHUNG,
+        SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_NCHITTEST,
     };
     use once_cell::sync::OnceCell;
 
@@ -1085,8 +1085,35 @@ mod platform {
         }
     }
 
-    /// The executable file name of the app whose window is at (x, y).
-    pub fn process_name_at(x: i32, y: i32) -> Option<String> {
+    /// The executable file names of the apps whose windows are at (x, y):
+    /// the window under the point and each window it sits in, up to the
+    /// top-level one, one name per process. An app can host another
+    /// process's window: WPS Office's frame (wps.exe) holds WPS 表格's
+    /// sheet (et.exe), so blocking et.exe has to look below the top level.
+    pub fn process_names_at(x: i32, y: i32) -> Vec<String> {
+        let mut pids: Vec<u32> = Vec::new();
+        unsafe {
+            let mut window = WindowFromPoint(POINT { x, y });
+            let root = GetAncestor(window, GA_ROOT);
+            for _ in 0..32 {
+                if window.0.is_null() {
+                    break;
+                }
+                let pid = window_pid(window);
+                if pid != 0 && !pids.contains(&pid) {
+                    pids.push(pid);
+                }
+                // Stop at the top-level window: its parent is the desktop.
+                if window == root {
+                    break;
+                }
+                window = GetAncestor(window, GA_PARENT);
+            }
+        }
+        pids.into_iter().filter_map(process_file_name).collect()
+    }
+
+    fn process_file_name(pid: u32) -> Option<String> {
         use ::windows::core::PWSTR;
         use ::windows::Win32::Foundation::CloseHandle;
         use ::windows::Win32::System::Threading::{
@@ -1094,16 +1121,6 @@ mod platform {
             PROCESS_QUERY_LIMITED_INFORMATION,
         };
         unsafe {
-            let window = WindowFromPoint(POINT { x, y });
-            if window.0.is_null() {
-                return None;
-            }
-            let root = GetAncestor(window, GA_ROOT);
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(if root.0.is_null() { window } else { root }, Some(&mut pid));
-            if pid == 0 {
-                return None;
-            }
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let mut buffer = [0u16; 1024];
             let mut len = buffer.len() as u32;
@@ -1230,8 +1247,8 @@ mod platform {
         None
     }
 
-    pub fn process_name_at(_x: i32, _y: i32) -> Option<String> {
-        None
+    pub fn process_names_at(_x: i32, _y: i32) -> Vec<String> {
+        Vec::new()
     }
 
     pub fn restore_foreground(_hwnd: isize) {}

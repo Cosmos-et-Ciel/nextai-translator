@@ -3847,6 +3847,18 @@ export function InnerSettings({
                             )}
                             {isTauri && (
                                 <FormItem
+                                    compact
+                                    name='inlineShowCloseButton'
+                                    label={t('Show the close button on the popup')}
+                                    caption={t(
+                                        'A click anywhere outside closes the popup. The button always shows while it is pinned.'
+                                    )}
+                                >
+                                    <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
                                     name='selectionReadMode'
                                     label={t('Selection reading')}
                                     caption={t(
@@ -3861,7 +3873,7 @@ export function InnerSettings({
                                     name='selectionBlockedApps'
                                     label={t('No selection icon in these apps')}
                                     caption={t(
-                                        'One process name per line, such as game.exe or mstsc.exe. The hotkey still works there.'
+                                        'One process name per line, such as game.exe or mstsc.exe (WPS Spreadsheets is et.exe). The hotkey still works there.'
                                     )}
                                 >
                                     <Textarea size='compact' placeholder='mstsc.exe' onBlur={onBlur} />
