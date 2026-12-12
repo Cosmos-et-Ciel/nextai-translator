@@ -71,30 +71,31 @@
    - 透明外框（`.frame`, `padding: 12px`）+ 圆角 16px 磨砂玻璃卡片（`.card`），深/浅色双主题自适应。
    - 顶部 2px 流式极光进度条（`.auroraBar`），仅 `isLoading` 时流淌渐变，结束平滑淡出。
    - **没有标题栏，译文就是第一行**：卡片自上而下只有 结果区 →（按需展开的面板）→ 一行 `.dock`。
-     - **一行 dock**（无分割线、无底色，和卡片一体）：左起 模式图标 → 原文摘录 → 语种徽章 `EN → 简中 ▾` → 思考芯片 → 操作图标（复制 / 替换 / 停止或重试 / 朗读 / **固定** / 展开 ↗）。服务商名放进重试的 tooltip。
+     - **一行 dock**（无分割线、无底色，和卡片一体）：左侧一组是 模式图标 → 原文按钮 → 语种徽章 `EN → 简中 ▾` → 思考芯片，弹性空白 `.metaSpacer` 之后是操作图标（复制 / 替换 / 停止或重试 / 朗读 / **固定** / 展开 ↗）。服务商名放进重试的 tooltip。
      - **模式收纳成图标**：`ModeIcon` 显示当前模式（翻译 文A / 润色 笔 / 总结 列表 / 解释 灯泡）。点击后 `.modeRail` 从图标向右展开（`railOpen`：`clip-path: inset()` 从 26px 宽展到全宽，260ms `cubic-bezier(0.16, 1, 0.3, 1)`），盖在这一行上，内含带图标的四个模式与弹性滑块 `modeIndicator`。选了别的模式后滑块先滑过去，320ms 后折回（`railClose` 150ms）；点别处或 `Esc` 立即折回。状态 `railState: 'closed' | 'open' | 'closing'`。`Alt+1~4` 不用展开也能切换。
-     - **自适应**：`ResizeObserver` 量 dock 宽度——小于 `COMPACT_DOCK_WIDTH`（420）时思考芯片只显示「✦ 1.4s」（完整文字在 tooltip）；原文摘录被挤到不足 `MIN_SOURCE_WIDTH`（56px）时隐藏（`visibility: hidden`，宽度不变，不会来回抖动；隐藏后那片空白可拖动）。操作图标 24px 宽，最小宽度 + 替换按钮时也放得下。
+     - **自适应**：`ResizeObserver` 量 dock 宽度——小于 `COMPACT_DOCK_WIDTH`（420）时思考芯片只显示「✦ 1.4s」（完整文字在 tooltip），语种徽章只显示目标语言「简中 ▾」。操作图标 24px 宽。
      - **关闭按钮默认不显示**（点浮窗外任意处即关闭）。设置「浮窗显示关闭按钮」（`inlineShowCloseButton`，默认 false）打开后、或窗口被固定时，右上角浮出关闭钮（`.cornerActions`，卡片色底）；此时结果区开头有右浮动占位 `.cornerSpacer`（22×18）让第一行绕开它，引用块、代码块、表格用 `display: flow-root` 不与占位重叠。浏览器扩展（非桌面）始终显示关闭钮。
      - dock 的空白处是拖动区（按钮、`data-no-drag` 的朗读按钮与模式条除外）：`handleDragMouseDown` 移动超过 3px 才 `startDragging()`，`handleDragDoubleClick` 双击展开完整界面。
-     - 原文摘录（`.metaSource`）点击后、思考芯片（`ThinkingChip`）点击后，分别在 dock **上方**展开 `.metaPanel`（全文 + 原文朗读）与 `.thinkPanel`（推理文本），容器 `.dockPanels`。推理内容**默认不展开**（`reasoningOpen` 默认 false），窗口不会随思考过程忽长忽短。词典模式（`isWordMode`）不显示原文摘录。
+     - **原文收纳成按钮**（段落图标，展开时高亮）：点击后在 dock **上方**展开 `.metaPanel`（全文 + 原文朗读）；思考芯片（`ThinkingChip`）点击后同样展开 `.thinkPanel`（推理文本）。两者都包在 `Fold` 组件里：Web Animation 把高度从 0 展到内容高度，同时淡入并上移 4px（280ms `cubic-bezier(0.16, 1, 0.3, 1)`）；收起时反向（200ms `cubic-bezier(0.4, 0, 0.6, 1)`，`fill: forwards`），播完才卸载。窗口高度跟着 `ResizeObserver` 平滑贴合。减少动态效果时直接出现 / 消失。推理内容**默认不展开**（`reasoningOpen` 默认 false），窗口不会随思考过程忽长忽短。词典模式（`isWordMode`）不显示原文按钮。
+     - **语种徽章**没有底框：源语言与箭头（细线 svg）偏淡，目标语言加粗加深，像思考芯片一样是一段文字；悬停时浮出一层极淡的底色，菜单打开时换成淡靛蓝底、文字与 ▾ 变靛蓝，▾ 以回弹曲线 `cubic-bezier(0.34, 1.56, 0.64, 1)` 翻转朝上（选择器用 `data-lang-to` / `data-lang-caret`，不用 JSS 的 `$ref`）。
      - 语言菜单从徽章正上方弹出（`menuUp`，5 列两行），`useLayoutEffect` 按徽章中心定位并钳在卡片内。
      - 按钮去掉浏览器默认的黑色焦点框，只在键盘聚焦（`:focus-visible`）时显示一圈淡靛蓝。
      - 结果区上下各有一段落在内边距里的 `mask-image` 渐隐：内容放得下时没有任何效果，滚动时文字在卡片顶边下、dock 上淡出，而不是被拦腰截断。
-   - 译文内容区（`.resultArea`）：首字前展示三行斜向扫光骨架屏 + 呼吸状态点；流式时带靛蓝渐变呼吸光标；报错时展示带「重试 / 打开设置」按钮的柔和错误卡片。
+   - 译文内容区（`.resultArea`）：首字前只展示三行斜向扫光骨架屏（不再有「正在翻译… / 正在思考…」状态行，进度看 dock 上的思考芯片与停止按钮）；流式时带靛蓝渐变呼吸光标；报错时展示带「重试 / 打开设置」按钮的柔和错误卡片。
    - **结果渲染**：只有 Action 的 `outputRenderingFormat === 'markdown'` 才走 `<Markdown>`（并补了标题、`code`/`pre` 横向滚动、表格、图片的样式）；其余一律按纯文本逐行渲染（单个换行保留、空行分段，光标跟在最后一个字后面）。词典模式（`isWordMode`）由 [inlineResultFormat.ts](src/common/components/inlineResultFormat.ts) 解析为词头 / 音标行（`[英语]·/…/`）/ 词性胶囊（`[n.]`）/ 小节标签（例句、词源、Examples…）。
    - **窗口贴合**：`ResizeObserver` → 单飞（running/queued）的 `fitOnce()`，高度随内容、宽度保留用户拖拽值（340–580），一次 `commands.setInlineLookupBounds` 原子改位置+尺寸。按 `placement` 锚定：`below` 顶边固定、内容长到放不下且上方放得下时翻到 `above`；`above` 底边固定（向上生长）。检测到窗口不在锚定位置（用户拖走了）就只做屏内钳制。`exiting` 或从未显示（`enterTick === 0`）时不贴合，避免和 Rust 的落位抢写。
    - **TTS**：两个 `SpeakerIcon` 以 `${enterTick}|原文|模式|exiting` 为 key，关闭、换词、切模式时重挂载即停止朗读。
    - 浮窗快捷键：`Esc` 解散关闭（模式条或语言菜单开着时先只收起它们；监听用捕获阶段，保证先于窗口自己的 Esc 处理）、`Ctrl/Cmd+C`（无局部选区时）一键复制全文、`Alt+1~4` 切换模式、`Ctrl/Cmd+Enter` 展开完整界面。
    - 注意：保留了 `InlineLookupProps` 所有可选字段兼容性（新增的 `renderFormat` / `isWordMode` / `placement` 以及 Phase B 的所有新字段都可省略），未破坏浏览器扩展 [src/browser-extension/content_script/InlineLookupContainer.tsx](src/browser-extension/content_script/InlineLookupContainer.tsx)。
    - **Phase B 新增**：
-     - 结构：`.viewport`（100vh 弹性列）包住 `.frame`；`alignBottom`（锚定在选区上方时）让卡片贴窗口底边，窗口比卡片高时不会在底部留空。点击透明外边距 = 点外部（`onOutsideClick`，未置顶则关闭）。只保留左右（E/W）调宽手柄。
+     - 结构：`.viewport`（100vh 弹性列）包住 `.frame`；`alignBottom`（锚定在选区上方时）让卡片贴窗口底边，窗口比卡片高时不会在底部留空。点击透明外边距 = 点外部（`onOutsideClick`，未固定则关闭）。只保留左右（E/W）调宽手柄。
      - 流式贴合：[inlineFit.ts](src/common/components/inlineFit.ts) 的 `fitPopupHeight()`——加载中窗口只增不减、按 24px 步进长高，完成时再一次性收紧到内容高度；结果区自动跟随到底部，用户向上滚动后停止跟随（`isScrolledToBottom`）。
      - 宽度记忆：用户拖宽后 800ms 防抖写入 `inlineLookupWidth` 并发 `configUpdatedEvent`；Rust 创建浮窗时读取（钳制 340–580）。
      - 语种徽章可点：`EN → 简中 ▾` 打开快捷目标语言菜单（`QUICK_TARGET_LANGS`：简中/繁中/EN/日/韩/法/德/西/俄），选择后发 `inline-lookup-set-target-lang`。润色模式不显示。
-     - 思考：结果区顶部的流式思考抽屉（原 `ThinkingBlock`）已删除。模型思考、正文还没开始时结果区显示骨架屏，状态文字为「正在思考…」（`thinkingNow`），计时在信息行的 `ThinkingChip` 上；推理文本只在点击芯片后出现。
+     - 思考：结果区顶部的流式思考抽屉（原 `ThinkingBlock`）已删除。模型思考、正文还没开始时结果区只显示骨架屏，计时在 dock 的 `ThinkingChip` 上；推理文本只在点击芯片后出现。
      - 错误卡片：[inlineErrors.ts](src/common/components/inlineErrors.ts) 的 `classifyInlineError(message, {status, online})` 归类为 auth / quota / rate / server / timeout / network / filter / unknown，给出中文标题、提示与主按钮（设置或重试）；原始报错收在「详情」里。额度不足优先判定（OpenAI 余额为 0 也返回 429）；限流会对同一原文+模式自动倒计时重试一次（可取消）。
      - dock 操作：复制 / **替换**（来源控件可编辑且结果完成时出现）/ 加载中「停止」/ 重试 / 朗读 / 固定 / 展开完整界面（均为图标，tooltip 写明快捷键）。
-     - 置顶状态下划新词：浮窗原地刷新（`refreshTick` → 一次极光扫光 + 结果淡入），不重放入场动画。
+     - 固定状态下划新词：浮窗原地刷新（`refreshTick` → 一次极光扫光 + 结果淡入），不重放入场动画。
      - 快捷键：`Ctrl+Shift+C` 复制并关闭、`Ctrl+Shift+Enter` 替换原文；语言菜单打开时 `Esc` 只关菜单。设置 `inlineAutoCloseAfterCopy` 打开后，复制即关闭浮窗。
 
 2. **[src/tauri/windows/InlineLookupWindow.tsx](src/tauri/windows/InlineLookupWindow.tsx)**（极简浮窗桌面容器）
@@ -103,6 +104,7 @@
    - `inline-lookup-shown`：作废进行中的关闭（close token 自增）、记录 `showSeq` 与 `placement`、`exiting=false`、`enterTick+1` 重放入场。
    - `change-text`：记下 `pendingSource`，原文变了就立刻切骨架（不再改 `exiting`，卡片在显示前保持透明休眠）。
    - `translated-text-chunk` 经 [inlineSnapshot.ts](src/tauri/windows/inlineSnapshot.ts) 的 `acceptSnapshot()` 判定：`ignore`（发自新选区/新模式之前的旧快照）/ `pending`（原文对了，但 `text` 仍属上一次运行 → 保持骨架）/ `show`。从根上消除"新原文下闪一下旧译文"。
+   - **浮窗显示期间始终置顶**（Rust `show_inline_lookup_window` 不再在显示后撤掉 topmost）：点别处时被激活的窗口不会盖住浮窗，解散动效才看得见；隐藏时撤掉。「固定」与置顶分开：`handleTogglePin` 调命令 `set_inline_lookup_pinned(pinned)` 写 Rust 的 `INLINE_PINNED`，它决定失焦不关闭与「已显示时原地刷新」（`keep_position`），关闭时清零。
    - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：等 `EXIT_MS`（= `DISSOLVE_DURATION` 280ms + 10ms，常量从 `InlineLookup.tsx` 导出）的解散动效后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
    - 将模式切换、重试、打开设置、展开完整窗口桥接到 `translator` 窗口与 Rust 命令；切模式时记 `pendingMode`（2s 兜底超时）并立刻切骨架。
    - **Phase B 新增**：
@@ -199,7 +201,7 @@
     - `open_compact_lookup(text)` / `open_compact_lookup_at(text, anchor)` / `open_lookup_with_text(text, anchor)`：**先** `send_text` 再显示窗口；关闭紧凑模式时回退完整窗口。
     - `place_inline_lookup_window`：用鼠标所在显示器的缩放与工作区，按骨架高度 `INLINE_SKELETON_HEIGHT = 236`（逻辑像素）决定 `below` / `above`，宽度沿用用户值并钳制到 340–580，`set_window_bounds`（Windows 上 `SetWindowPos` 连调两次，跨 DPI 时钉死尺寸）。
     - `INLINE_SHOW_SEQ`：每次显示自增，随 `inline-lookup-shown` 下发。
-    - 新命令 `dismiss_inline_lookup_window(show_seq)`（只在 `show_seq` 为 0 或仍是最新一次显示时隐藏）、`set_inline_lookup_bounds(x, y, width, height)`（物理像素，原子落位）。
+    - 新命令 `dismiss_inline_lookup_window(show_seq)`（只在 `show_seq` 为 0 或仍是最新一次显示时隐藏）、`set_inline_lookup_bounds(x, y, width, height)`（物理像素，原子落位）、`set_inline_lookup_pinned(pinned)`（固定 / 取消固定）。
     - `get_thumb_window` / `show_thumb(x, y, size, from)` / `close_thumb`：`THUMB_WINDOW_LOGICAL_SIZE`（72×72）`.transparent(true).shadow(false)` 透明窗口；`show_thumb` 用 `SetWindowPos` 一次给出物理位置与尺寸（任何 DPI 下圆盘都在钩子认为的圆心），隐藏时同步 `set_webview_visibility(false)` 降闲置占用，显示时触发 `thumb-shown { fromX, fromY }`。
     - **光球重设计**：`THUMB_HWND`（`AtomicIsize`）缓存光球 HWND，worker 线程切换命中测试不必往返主线程。`apply_thumb_ex_style(hwnd, hit_testable)` 每次都补上 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED`，并按需加/去 `WS_EX_TRANSPARENT`；`set_thumb_hit_testable(bool)` 是给 `mouse_hook` 的入口。
     - `LookupAnchor` 新增 `origin: Option<(i32, i32)>`（浮窗展开的起点，物理像素）。`place_inline_lookup_window` 把它换算成 `InlinePlacement.originX`（相对窗口左边）与 `originY`（below 时相对窗口上沿、above 时相对窗口下沿，向下为正——都是浮窗生长时不动的那条边）；没有 `origin`（快捷键、IPC）时用锚点 x 与浮窗贴着的那条选区边。
@@ -207,7 +209,7 @@
     - **Phase B**：
       - 光球窗口加 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`，`show_thumb` 用 `SW_SHOWNOACTIVATE` + `HWND_TOPMOST` 显示，严格放在 `(x, y)`（偏移已移到 `mouse_hook::orb_origin`）；`close_thumb` 额外原生 `SW_HIDE`。
       - `SOURCE_EDITABLE` / `set_source_editable()`：本次取词来源是否可编辑，随 `inline-lookup-shown.sourceEditable` 下发。
-      - `inline-lookup-shown` 增加 `inPlace`（置顶且已显示时原地刷新）；`LAST_INLINE_SHOWN` 保存最近一次 payload，供命令 `get_inline_lookup_shown` 补发给晚加载的页面。
+      - `inline-lookup-shown` 增加 `inPlace`（固定且已显示时原地刷新）；`LAST_INLINE_SHOWN` 保存最近一次 payload，供命令 `get_inline_lookup_shown` 补发给晚加载的页面。
       - `expand_inline_lookup`：记下浮窗位置尺寸（`LAST_INLINE_BOUNDS`），完整窗口打开在卡片左上角（`INLINE_FRAME_PADDING = 12`，未开启「记住窗口位置」时），钳制到工作区。
       - `show_inline_lookup_window_command`（收起）：有 `LAST_INLINE_BOUNDS` 就回到原处，否则放在完整窗口左上角；`place_inline_lookup_window` 开始新落位时清空它。
 
@@ -240,7 +242,7 @@
 | `change-text` | Rust → 全局广播 | `string`：新选中的原文。**总在窗口显示之前发出**。`translator` 触发翻译，`inline_lookup` 记 `pendingSource` 并立刻切入骨架屏。 |
 | `translated-text-chunk` | `translator` → `inline_lookup` | `{ text, originalText, sourceLang, targetLang, actionMode, actionName, provider, done, isLoading, error, errorStatus?, runText, runMode?, runTarget?, renderFormat?, isWordMode, reasoning?, thinkingStartedAt?, thinkingEndedAt? }`。`runText` / `runMode` / `runTarget` 是 `text` 所属那次运行的原文、模式与目标语言（与 `originalText` / `actionMode` / `targetLang` 不一致 = 新运行尚未开始，浮窗保持骨架）；`renderFormat` 为当前 Action 的 `outputRenderingFormat`；`isWordMode` 为词典模式；`reasoning` 为推理文本，`thinking*` 为墙钟毫秒（从缓存恢复时为 `0..thinkingMs`）；`errorStatus` 为 HTTP 状态码；`heldChars`（Phase C）有值表示该原文超过 8000 字、正等待确认，浮窗显示长文本提示卡。 |
 | `inline-lookup-ready` | `inline_lookup` → `translator` | `{}`：极简窗首次挂载或重新显示时主动拉取最新快照，消除冷启动竞态。 |
-| `inline-lookup-shown` | Rust → `inline_lookup` | `{ showSeq: number, placement: { placement: 'below' \| 'above', originX, originY, anchorX, anchorTop, anchorBottom, gap, workX, workY, workWidth, workHeight, scale } \| null, inPlace: boolean, sourceEditable: boolean }`（物理像素）。`originX` / `originY` 是卡片展开的起点（光球圆心），见 `windows.rs` 的 `LookupAnchor.origin`；前端用 `revealOrigin()` 换算到卡片坐标。`placement` 为 `null` 表示沿用原位置（已置顶的浮窗再次显示）；`inPlace` 为真时只原地刷新（`refreshTick`），不重放入场；`sourceEditable` 决定是否显示「替换」。前端据此作废进行中的关闭、重放入场、锚定生长方向。首次显示会创建窗口，页面来不及收这个事件，靠 `getInlineLookupShown()` 补取。 |
+| `inline-lookup-shown` | Rust → `inline_lookup` | `{ showSeq: number, placement: { placement: 'below' \| 'above', originX, originY, anchorX, anchorTop, anchorBottom, gap, workX, workY, workWidth, workHeight, scale } \| null, inPlace: boolean, sourceEditable: boolean }`（物理像素）。`originX` / `originY` 是卡片展开的起点（光球圆心），见 `windows.rs` 的 `LookupAnchor.origin`；前端用 `revealOrigin()` 换算到卡片坐标。`placement` 为 `null` 表示沿用原位置（已固定的浮窗再次显示）；`inPlace` 为真时只原地刷新（`refreshTick`），不重放入场；`sourceEditable` 决定是否显示「替换」。前端据此作废进行中的关闭、重放入场、锚定生长方向。首次显示会创建窗口，页面来不及收这个事件，靠 `getInlineLookupShown()` 补取。 |
 | `inline-lookup-dismiss` | `translator` → `inline_lookup` | `{}`：请浮窗走正常退场流程（动画 → `dismissInlineLookupWindow`）。打开设置页时使用。 |
 | `inline-lookup-switch-mode` | `inline_lookup` → `translator` | `{ mode: 'translate' \| 'polishing' \| 'summarize' \| 'analyze', cached?: { source, text, targetLang?, isWordMode, reasoning?, thinkingMs? } }`：切换 Action 并立即重新流式生成；带 `cached` 时 translator 直接采用这份结果（含思考时长），不重新请求。 |
 | `inline-lookup-confirm-long` | `inline_lookup` → `translator` | `{}`（Phase C）：用户确认处理被暂扣的长文本，translator 调 `forceTranslate()` 放行。 |
@@ -346,7 +348,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 4. **⚠️ 透明无边框窗口尺寸同步**
    - 修改 `ThumbWindow` 圆球大小时，须同时核对：`ThumbWindow.tsx` 的 `DISC`（圆盘直径）、`windows.rs` 的 `THUMB_WINDOW_LOGICAL_SIZE`（窗口须容下"圆盘 × 悬停放大 + 最远阴影"，否则又会出现方形裁切边）、`mouse_hook.rs` 的 `ORB_LOGICAL_SIZE`（命中区，略大于圆盘）/ `ORB_SIDE_OFFSET` / `ORB_LINE_OFFSET`、`InlineLookup.tsx` 的 `REVEAL_START_RADIUS`（展开起始半径 = 圆盘半径），并更新 `orb_origin` 的单元测试。
    - 光球的点击穿透靠 `WS_EX_LAYERED | WS_EX_TRANSPARENT`（实测 WebView2 在不设 `SetLayeredWindowAttributes` 的分层窗口里照常渲染）。**tao 在 `hide()` / `set_always_on_top()` 等调用里会按自己的标志位重写整个扩展样式**，把 `WS_EX_NOACTIVATE` 等全部抹掉——所以每次 `show_thumb` 都要重新 `apply_thumb_ex_style`，不能只在创建时设一次。
-   - 修改 `InlineLookup` 卡片外框 `padding`、骨架屏高度或最小宽度时，须同时检查 `windows.rs` 中的 `min_inner_size` / `max_inner_size`、`INLINE_SKELETON_HEIGHT` / `INLINE_MIN_WIDTH` / `INLINE_MAX_WIDTH`，以及 `InlineLookup.tsx` 的 `MIN_WIDTH` / `MAX_WIDTH` / `MIN_HEIGHT` / `MAX_HEIGHT`，确保 dock 一行（模式图标 + 语种徽章 + 紧凑思考芯片 + 最多 7 个 24px 操作图标）在最小宽度（窗口 340 → 卡片约 316）下放得下、首帧定位与内容高度一致；改动 dock 内容时同步核对 `COMPACT_DOCK_WIDTH` / `MIN_SOURCE_WIDTH`。
+   - 修改 `InlineLookup` 卡片外框 `padding`、骨架屏高度或最小宽度时，须同时检查 `windows.rs` 中的 `min_inner_size` / `max_inner_size`、`INLINE_SKELETON_HEIGHT` / `INLINE_MIN_WIDTH` / `INLINE_MAX_WIDTH`，以及 `InlineLookup.tsx` 的 `MIN_WIDTH` / `MAX_WIDTH` / `MIN_HEIGHT` / `MAX_HEIGHT`，确保 dock 一行（模式图标 + 原文按钮 + 紧凑语种徽章 + 紧凑思考芯片 + 最多 6 个 24px 操作图标）在最小宽度（窗口 340 → 卡片约 316）下放得下、首帧定位与内容高度一致；改动 dock 内容时同步核对 `COMPACT_DOCK_WIDTH`。
 5. **⚠️ 低级鼠标钩子回调必须极快**
    - `WH_MOUSE_LL` 回调里任何阻塞（Tauri 窗口查询会往返主线程、剪贴板、`SendInput`）都会拖慢全系统鼠标；超过 `LowLevelHooksTimeout` 后 Windows 会**静默摘掉钩子**，表现为"用着用着光球不出了"。新增逻辑一律放到 `mouse_hook.rs` 的 worker 线程。
    - `mouce` 的 `Drop` 不会卸载钩子，`bind_mouse_hook` 里用 `std::mem::forget` 让其与进程同寿，切勿重复调用。

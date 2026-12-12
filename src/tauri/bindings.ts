@@ -105,6 +105,12 @@ export const commands = {
     async setInlineLookupBounds(x: number, y: number, width: number, height: number): Promise<void> {
         await TAURI_INVOKE('set_inline_lookup_bounds', { x, y, width, height })
     },
+    /**
+     * Pins the popup (it stays open when it loses the focus) or unpins it.
+     */
+    async setInlineLookupPinned(pinned: boolean): Promise<void> {
+        await TAURI_INVOKE('set_inline_lookup_pinned', { pinned })
+    },
     async showInlineLookupWindowCommand(): Promise<void> {
         await TAURI_INVOKE('show_inline_lookup_window_command')
     },

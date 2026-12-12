@@ -1353,6 +1353,18 @@ pub fn get_inline_lookup_shown() -> String {
 /// so the popup can offer to replace the selection with the result.
 static SOURCE_EDITABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Whether the popup is pinned: it stays open when it loses the focus, and a
+/// new selection refreshes it in place. The popup is topmost whenever it is
+/// shown, pinned or not: the window an outside click activates must not
+/// cover its closing animation.
+static INLINE_PINNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_inline_lookup_pinned(pinned: bool) {
+    INLINE_PINNED.store(pinned, Ordering::Release);
+}
+
 pub fn set_source_editable(editable: bool) {
     SOURCE_EDITABLE.store(editable, Ordering::Release);
 }
@@ -1483,7 +1495,7 @@ pub fn show_inline_lookup_window(
 ) -> tauri::WebviewWindow {
     let window = get_inline_lookup_window();
     let keep_position =
-        window.is_visible().unwrap_or(false) && window.is_always_on_top().unwrap_or(false);
+        window.is_visible().unwrap_or(false) && INLINE_PINNED.load(Ordering::Acquire);
     let placement = if to_mouse_position && !keep_position {
         place_inline_lookup_window(&window)
     } else {
@@ -1491,16 +1503,12 @@ pub fn show_inline_lookup_window(
     };
     let in_place = to_mouse_position && keep_position;
     let show_seq = INLINE_SHOW_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
-    let was_pinned = window.is_always_on_top().unwrap_or(false);
     set_webview_visibility(&window, true);
     let _ = window.set_always_on_top(true);
     window.show().unwrap();
     nudge_webview_visibility(&window);
     if set_focus {
         let _ = window.set_focus();
-    }
-    if !was_pinned {
-        let _ = window.set_always_on_top(false);
     }
     let payload = InlineShownPayload {
         show_seq,
@@ -1556,6 +1564,7 @@ pub fn open_lookup_with_text(text: String, anchor: Option<LookupAnchor>) {
 pub fn close_inline_lookup_window() {
     if let Some(handle) = APP_HANDLE.get() {
         if let Some(window) = handle.get_webview_window(INLINE_LOOKUP_WIN_NAME) {
+            INLINE_PINNED.store(false, Ordering::Release);
             let _ = window.set_always_on_top(false);
             let _ = window.hide();
             set_webview_visibility(&window, false);

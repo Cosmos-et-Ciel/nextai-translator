@@ -413,7 +413,9 @@ export function InlineLookupWindow() {
         updatingPin.current = true
         try {
             const nextPinned = !pinnedRef.current
-            await getCurrentWebviewWindow().setAlwaysOnTop(nextPinned)
+            // The popup is always on top while shown; pinning only keeps it
+            // open when it loses the focus.
+            await commands.setInlineLookupPinned(nextPinned)
             setPinned(nextPinned)
         } finally {
             updatingPin.current = false
