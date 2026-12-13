@@ -14,7 +14,7 @@
 
 | 用途 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| **源码仓库（总目录）** | `D:\.workspace\@Tools\NextAI-Translator` | 在此修改代码与编译；git 远端 `origin` = 自己的 fork（`AwesomeCiel/nextai-translator`），`upstream` = 上游 `nextai-translator/nextai-translator`，开发分支 `custom/minimal-ui` |
+| **源码仓库（总目录）** | `D:\.workspace\@Tools\NextAI-Translator` | 在此修改代码与编译；git 远端 `origin` = 自己的 fork（`Cosmos-et-Ciel/nextai-translator`），`upstream` = 上游 `nextai-translator/nextai-translator`，开发分支 `custom/minimal-ui` |
 | **编译产物** | `D:\.workspace\@Tools\NextAI-Translator\src-tauri\target\release\app.exe` | 内嵌 `dist/tauri` 前端资源 |
 | **实际运行目录** | `D:\.workspace\@Tools\NextAI-Translator\app\app.exe` | 仓库根下的 `app\`（`.gitignore` 忽略），即原版安装目录搬进来，含 `uninstall.exe` 与 macOS 专用的 `resources\`。桌面/开始菜单快捷方式、开机自启（`HKCU\...\Run` 的 `NextAI Translator`，带 `--silently`）、「已安装的应用」卸载信息（`HKCU\...\Uninstall\NextAI Translator`）、`HKCU\Software\yetone\NextAI Translator` 都指向这里。部署时覆盖此文件。**不要对仓库执行 `git clean -fdx`**，会连 `app\` 一起删掉 |
 | **原版备份** | `D:\.workspace\@Tools\NextAI-Translator\app\app.exe.stock.bak` | 上游原版 v0.6.81 备份 |
