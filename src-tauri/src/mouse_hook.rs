@@ -139,6 +139,8 @@ struct Press {
     on_orb: bool,
     eligible: bool,
     text_cursor: bool,
+    /// The pointer was the system I-beam at a press of this click sequence.
+    ibeam: bool,
 }
 
 /// Mouse moves and wheel events are forwarded to the worker only while the
@@ -193,8 +195,9 @@ const ORB_LEAVE_DISTANCE_DEFAULT: f64 = 160.0;
 /// How often the worker checks the idle timeout, the foreground window and
 /// the keyboard while the orb is up.
 const ORB_HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(40);
+/// The orb fading away and opening into the popup (the page's `discOut`
+/// and `discBloom`), at speed 1: both are divided by the motion speed.
 const ORB_FADE: Duration = Duration::from_millis(150);
-/// The orb opening into the popup (the page's `discBloom`).
 const ORB_BLOOM: Duration = Duration::from_millis(260);
 const DRAG_MIN_DISTANCE: f64 = 10.0;
 const DRAG_MIN_DURATION: Duration = Duration::from_millis(120);
@@ -260,6 +263,7 @@ fn worker(rx: Receiver<HookEvent>) {
     // some editors (Notepad) show an arrow by the third click of a triple
     // click, which still selects text.
     let mut sequence_text_cursor = false;
+    let mut sequence_ibeam = false;
     let mut next_housekeeping = Instant::now();
     loop {
         match rx.recv_timeout(ORB_HOUSEKEEPING_INTERVAL) {
@@ -282,9 +286,14 @@ fn worker(rx: Receiver<HookEvent>) {
                     _ => 1,
                 };
                 last_press = Some((x, y, at));
-                let eligible = !on_orb && icons_enabled() && platform::press_target_eligible(x, y);
+                let eligible = !on_orb
+                    && icons_enabled()
+                    && platform::press_target_eligible(x, y)
+                    && !(orb_off_in_fullscreen() && platform::fullscreen_window_at(x, y));
                 let text_cursor = eligible && platform::cursor_suggests_text();
                 sequence_text_cursor = text_cursor || (clicks > 1 && sequence_text_cursor);
+                let ibeam = eligible && platform::cursor_is_ibeam();
+                sequence_ibeam = ibeam || (clicks > 1 && sequence_ibeam);
                 press = Some(Press {
                     x,
                     y,
@@ -292,6 +301,7 @@ fn worker(rx: Receiver<HookEvent>) {
                     on_orb,
                     eligible,
                     text_cursor: sequence_text_cursor,
+                    ibeam: sequence_ibeam,
                 });
             }
             Ok(HookEvent::Release(x, y, at)) => {
@@ -357,6 +367,14 @@ fn icons_enabled() -> bool {
         .unwrap_or(true)
 }
 
+/// No orb over full-screen windows, unless the user turned that off.
+fn orb_off_in_fullscreen() -> bool {
+    crate::config::get_config()
+        .ok()
+        .and_then(|c| c.orb_off_in_fullscreen)
+        .unwrap_or(true)
+}
+
 fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
     if p.on_orb {
         let orb = *ORB.lock();
@@ -395,6 +413,7 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
     };
     let gesture = GESTURE.load(Ordering::Acquire);
     let press = (p.x, p.y);
+    let ibeam = p.ibeam || platform::cursor_is_ibeam();
     std::thread::spawn(move || {
         std::thread::sleep(delay);
         if GESTURE.load(Ordering::Acquire) != gesture {
@@ -410,7 +429,14 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
             match crate::selection::probe_selection() {
                 (crate::selection::Probe::Text(text), editable) => (Some(text), editable),
                 (crate::selection::Probe::Empty | crate::selection::Probe::Protected, _) => return,
-                (crate::selection::Probe::Unknown, editable) => (None, editable),
+                // Nothing says text was selected. Offer the copy-on-click
+                // orb only under the system I-beam or in a control with a
+                // text caret: a game's own pointer passes for a text cursor,
+                // and UI Automation sees nothing in a game either.
+                (crate::selection::Probe::Unknown, editable) if ibeam || editable => {
+                    (None, editable)
+                }
+                (crate::selection::Probe::Unknown, _) => return,
             }
         } else {
             let text = crate::selection::read_selected_text();
@@ -799,8 +825,9 @@ fn fade_out_orb() {
         let _ = handle.emit_to(crate::windows::THUMB_WIN_NAME, "thumb-hide", ());
     }
     let epoch = orb.epoch;
+    let fade = ORB_FADE.div_f64(crate::config::motion_speed());
     std::thread::spawn(move || {
-        std::thread::sleep(ORB_FADE);
+        std::thread::sleep(fade);
         if ORB_EPOCH.load(Ordering::Acquire) == epoch {
             crate::windows::close_thumb();
         }
@@ -831,8 +858,9 @@ fn bloom_orb() {
         let _ = handle.emit_to(crate::windows::THUMB_WIN_NAME, "thumb-open", ());
     }
     let epoch = orb.epoch;
+    let bloom = ORB_BLOOM.div_f64(crate::config::motion_speed());
     std::thread::spawn(move || {
-        std::thread::sleep(ORB_BLOOM);
+        std::thread::sleep(bloom);
         if ORB_EPOCH.load(Ordering::Acquire) == epoch {
             crate::windows::close_thumb();
         }
@@ -919,9 +947,9 @@ fn orb_housekeeping() {
 #[cfg(target_os = "windows")]
 mod platform {
     use ::windows::core::PCWSTR;
-    use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+    use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
     use ::windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use ::windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use ::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetDoubleClickTime};
@@ -929,10 +957,12 @@ mod platform {
         SHQueryUserNotificationState, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use ::windows::Win32::UI::WindowsAndMessaging::{
-        GetAncestor, GetCursorInfo, GetCursorPos, GetForegroundWindow, GetSystemMetrics,
-        GetWindowThreadProcessId, IsWindow, LoadCursorW, SendMessageTimeoutW, SetForegroundWindow,
-        WindowFromPoint, CURSORINFO, GA_PARENT, GA_ROOT, HTCLIENT, SMTO_ABORTIFHUNG,
-        SM_CXDOUBLECLK, SM_CYDOUBLECLK, WM_NCHITTEST,
+        GetAncestor, GetClassNameW, GetClipCursor, GetCursorInfo, GetCursorPos,
+        GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, IsWindow, IsZoomed, LoadCursorW, SendMessageTimeoutW,
+        SetForegroundWindow, WindowFromPoint, CURSORINFO, GA_PARENT, GA_ROOT, GWL_STYLE, HTCLIENT,
+        SMTO_ABORTIFHUNG, SM_CXDOUBLECLK, SM_CXVIRTUALSCREEN, SM_CYDOUBLECLK, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_NCHITTEST, WS_CAPTION,
     };
     use once_cell::sync::OnceCell;
 
@@ -998,11 +1028,111 @@ mod platform {
         }
     }
 
+    /// The top-level window at (x, y), or the window itself when it has
+    /// none above it.
+    fn root_window_at(x: i32, y: i32) -> Option<HWND> {
+        unsafe {
+            let window = WindowFromPoint(POINT { x, y });
+            if window.0.is_null() {
+                return None;
+            }
+            let root = GetAncestor(window, GA_ROOT);
+            Some(if root.0.is_null() { window } else { root })
+        }
+    }
+
+    fn window_rect(hwnd: HWND) -> Option<RECT> {
+        let mut rect = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut rect) }.ok()?;
+        Some(rect)
+    }
+
+    fn covers(outer: &RECT, inner: &RECT) -> bool {
+        outer.left <= inner.left
+            && outer.top <= inner.top
+            && outer.right >= inner.right
+            && outer.bottom >= inner.bottom
+    }
+
+    /// The window at (x, y) fills its whole monitor, taskbar included: a
+    /// game in full-screen or borderless full-screen mode, a full-screen
+    /// video or slide show, a browser after F11. A maximised window with a
+    /// title bar is not one, even where an auto-hidden taskbar lets it reach
+    /// every edge; nor is the desktop.
+    pub fn fullscreen_window_at(x: i32, y: i32) -> bool {
+        let Some(root) = root_window_at(x, y) else {
+            return false;
+        };
+        unsafe {
+            let mut class = [0u16; 64];
+            let length = GetClassNameW(root, &mut class).max(0) as usize;
+            let class = String::from_utf16_lossy(&class[..length.min(class.len())]);
+            if matches!(
+                class.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                return false;
+            }
+            let style = GetWindowLongW(root, GWL_STYLE) as u32;
+            if IsZoomed(root).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0 {
+                return false;
+            }
+            let Some(rect) = window_rect(root) else {
+                return false;
+            };
+            let monitor = MonitorFromWindow(root, MONITOR_DEFAULTTONEAREST);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            GetMonitorInfoW(monitor, &mut info).as_bool() && covers(&rect, &info.rcMonitor)
+        }
+    }
+
+    /// The cursor is held inside the window at (x, y), as a game, a virtual
+    /// machine or a full-screen remote desktop holds it: no app confines it
+    /// for selecting text.
+    fn cursor_confined_to_window_at(x: i32, y: i32) -> bool {
+        unsafe {
+            let mut clip = RECT::default();
+            if GetClipCursor(&mut clip).is_err() {
+                return false;
+            }
+            let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let screen = RECT {
+                left,
+                top,
+                right: left + GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                bottom: top + GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            };
+            if covers(&clip, &screen) {
+                return false;
+            }
+            let Some(rect) = root_window_at(x, y).and_then(window_rect) else {
+                return false;
+            };
+            // The window's rectangle includes its invisible resize borders.
+            let slack = 16;
+            let around = RECT {
+                left: rect.left - slack,
+                top: rect.top - slack,
+                right: rect.right + slack,
+                bottom: rect.bottom + slack,
+            };
+            covers(&around, &clip)
+        }
+    }
+
     /// Whether a left press at (x, y) can start a text selection: it lands
-    /// in another app's client area (not a title bar, border or scroll bar)
-    /// and no exclusive full-screen game or presentation is running.
+    /// in another app's client area (not a title bar, border or scroll bar),
+    /// no exclusive full-screen game or presentation is running and the
+    /// window there does not hold the cursor captive.
     pub fn press_target_eligible(x: i32, y: i32) -> bool {
         if user_is_in_exclusive_fullscreen_or_presentation() {
+            return false;
+        }
+        if cursor_confined_to_window_at(x, y) {
             return false;
         }
         unsafe {
@@ -1067,6 +1197,27 @@ mod platform {
         const CURSOR_SHOWING: u32 = 0x1;
         let handle = info.hCursor.0 as isize;
         info.flags.0 & CURSOR_SHOWING != 0 && handle != 0 && !non_text.contains(&handle)
+    }
+
+    /// Whether the pointer is the system I-beam: the one most apps show
+    /// over selectable text, and that no game draws as its own cursor.
+    pub fn cursor_is_ibeam() -> bool {
+        // IDC_IBEAM
+        static IBEAM: OnceCell<isize> = OnceCell::new();
+        let ibeam = *IBEAM.get_or_init(|| {
+            unsafe { LoadCursorW(None, PCWSTR(32513usize as *const u16)) }
+                .map(|cursor| cursor.0 as isize)
+                .unwrap_or(0)
+        });
+        let mut info = CURSORINFO {
+            cbSize: std::mem::size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if ibeam == 0 || unsafe { GetCursorInfo(&mut info) }.is_err() {
+            return false;
+        }
+        const CURSOR_SHOWING: u32 = 0x1;
+        info.flags.0 & CURSOR_SHOWING != 0 && info.hCursor.0 as isize == ibeam
     }
 
     /// The work area (left, top, right, bottom) of the monitor at (x, y).
@@ -1237,6 +1388,14 @@ mod platform {
 
     pub fn cursor_suggests_text() -> bool {
         true
+    }
+
+    pub fn cursor_is_ibeam() -> bool {
+        true
+    }
+
+    pub fn fullscreen_window_at(_x: i32, _y: i32) -> bool {
+        false
     }
 
     pub fn scale_at(_x: i32, _y: i32) -> f64 {

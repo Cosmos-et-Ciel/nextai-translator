@@ -176,6 +176,10 @@ export interface ISettings {
     orbPosition?: 'selection' | 'cursor'
     /** Move the selection icon off an app's own selection toolbar or another window. */
     orbAvoidToolbars?: boolean
+    /** No selection icon over a window that fills its monitor (full-screen and borderless full-screen). Default on. */
+    orbOffInFullscreen?: boolean
+    /** How fast the selection icon and the popup appear and go: durations are divided by it. Default 1.2. */
+    motionSpeed?: number
     /**
      * Optional ways for the selection icon to hide, all off by default. A left
      * click elsewhere or switching windows always hides it.

@@ -33,14 +33,16 @@
                               │
                               ▼  selection-hook-worker 线程
           手势判定：拖选(≥10px 且 ≥120ms) / 双击·三击(系统双击时间与范围)
-          资格过滤：非本进程窗口、WM_NCHITTEST=HTCLIENT、非独占全屏/演示、文本类光标（多击时同一连击中任一击满足即可）、
-                    前台非本进程、按下点所在程序不在 selectionBlockedApps 黑名单
+          资格过滤：非本进程窗口、WM_NCHITTEST=HTCLIENT、非独占全屏/演示、光标没被按下点的窗口关住（ClipCursor）、
+                    按下点的窗口不是铺满整块屏幕的全屏/无边框全屏窗口（orbOffInFullscreen，默认开）、
+                    文本类光标（多击时同一连击中任一击满足即可）、前台非本进程、按下点所在程序不在 selectionBlockedApps 黑名单
                               │  延迟 40ms(拖选) / ≤220ms(多击，等可能的下一击)
                               ▼
           取词方式 selectionReadMode：
             smart（默认）：selection.rs::probe_selection() 用 UI Automation 读焦点控件的选区，完全不碰剪贴板
                 Text(文本) → 出光球；Empty / Protected(密码框) → 不出光球；
-                Unknown(控件不支持 TextPattern) → 出"惰性光球"，点击时才复制
+                Unknown(控件不支持 TextPattern) → 只有按下/松开时是系统 I 形光标、或焦点控件有文本插入符时
+                    才出"惰性光球"（点击时才复制）；否则不出——游戏自绘光标会被当成"文本类光标"，UIA 又读不到游戏，必须靠这一关挡住
             compat：read_selected_text()（快照剪贴板 → Ctrl+C → 读文本 → 原样还原）
                               │
                               ▼
@@ -55,11 +57,11 @@
                               │  光标移上圆盘 → 窗口才变为可点击（其余透明边距点击穿透到下方程序）
                               │  点击光球（钩子按圆形命中区判定；光球窗口 WS_EX_NOACTIVATE，不抢焦点）
                               ▼
-          activate_orb：bloom_orb() 发 thumb-open 播放"绽开"，260ms 后才真正隐藏；惰性光球先把焦点还给来源窗口再复制取词
+          activate_orb：bloom_orb() 发 thumb-open 播放"绽开"，260ms÷动画速度 后才真正隐藏；惰性光球先把焦点还给来源窗口再复制取词
           windows::set_source_editable(..) + open_lookup_with_text(text, LookupAnchor{x, sel_top, sel_bottom, origin: 光球圆心})
               → utils::send_text(text)  先发 change-text（浮窗立刻切骨架）
               → place_inline_lookup_window()  目标显示器 DPI + 骨架高度定位，SetWindowPos 原子落位
-              → show + inline-lookup-shown { showSeq, placement(含 originX/originY), inPlace, sourceEditable }
+              → show + inline-lookup-shown { showSeq, placement(含 originX/originY), inPlace, sourceEditable, motionSpeed }
               → 浮窗卡片从光球圆心"展开"（圆形揭示 + 缩放 + 行级错峰淡入）
 ```
 
@@ -105,7 +107,7 @@
    - `change-text`：记下 `pendingSource`，原文变了就立刻切骨架（不再改 `exiting`，卡片在显示前保持透明休眠）。
    - `translated-text-chunk` 经 [inlineSnapshot.ts](src/tauri/windows/inlineSnapshot.ts) 的 `acceptSnapshot()` 判定：`ignore`（发自新选区/新模式之前的旧快照）/ `pending`（原文对了，但 `text` 仍属上一次运行 → 保持骨架）/ `show`。从根上消除"新原文下闪一下旧译文"。
    - **浮窗显示期间始终置顶**（Rust `show_inline_lookup_window` 不再在显示后撤掉 topmost）：点别处时被激活的窗口不会盖住浮窗，解散动效才看得见；隐藏时撤掉。「固定」与置顶分开：`handleTogglePin` 调命令 `set_inline_lookup_pinned(pinned)` 写 Rust 的 `INLINE_PINNED`，它决定失焦不关闭与「已显示时原地刷新」（`keep_position`），关闭时清零。
-   - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：等 `EXIT_MS`（= `DISSOLVE_DURATION` 440ms + 10ms，常量从 `InlineLookup.tsx` 导出）的解体动效后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
+   - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：等解体动效（`dissolveDuration(motionSpeed)` = 440ms ÷ 动画速度，从 `InlineLookup.tsx` 导出）再加 10ms 后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
    - 将模式切换、重试、打开设置、展开完整窗口桥接到 `translator` 窗口与 Rust 命令；切模式时记 `pendingMode`（2s 兜底超时）并立刻切骨架。
    - **Phase B 新增**：
      - **首显补拉**：浮窗窗口由第一次显示懒创建，页面加载完时那次 `inline-lookup-shown` 早已发出。挂载后调 `commands.getInlineLookupShown()` 补取（窗口可见时返回最近一次 payload 的 JSON），按 `showSeq` 去重。缺了它首个浮窗会一直 `enterTick === 0`（休眠），卡在骨架高度、卡片底部被截断。
@@ -119,9 +121,10 @@
    - **系统强调色**：命令 `get_system_accent` 用 WinRT `UISettings::GetColorValue` 读整套强调色（`light3`/`light2`/`light1`/`base`/`dark1`/`dark2`/`dark3`），读不到时用 Win11 默认蓝。前端统一用 [src/common/systemAccent.ts](src/common/systemAccent.ts) 的 `accentVariables(palette, isDark)` 按 WinUI 的取法生成 CSS 变量：`--nt-accent`（AccentFillColorDefault：浅色主题 Dark1、深色主题 Light2）、`--nt-accent-rgb`（同色的 `r, g, b`，配 `rgba(var(--nt-accent-rgb), a)` 用）、`--nt-accent-text`（AccentTextFillColorPrimary：Dark2 / Light3）、`--nt-accent-alt` / `--nt-accent-alt2`（渐变用的相邻色阶）、`--nt-on-accent`（强调色上的字色：白 / 黑）。光球挂载时和每次 `thumb-shown` 都重读，浮窗每次显示（`enterTick` 变化）都重读，用户换了强调色不用重启。
    - 三层结构：`motion`（只负责入场/退场/绽开动画）→ `disc`（悬停/按下的变换与阴影）→ `glyph`。入场动画与悬停变换分在两层，互不覆盖（旧版 `animation: forwards` 会压住 `:hover` 的 transform）。
    - 状态全部由 Rust 事件驱动，不用 CSS `:hover`（窗口只在光标位于圆盘上时才可点击，离开后网页收不到 mouseleave，`:hover` 会卡住）：
-     - `thumb-shown { fromX, fromY }`：入场——从光标方向（±7px）滑出并以弹簧曲线放大（380ms），图标延迟 90ms 缩放淡入，随后一圈强调色光环扩散一次（720ms）。**不再有无限循环动画**。
+     - **动画速度**：`thumb-shown` 带 `speed`，舞台上设 CSS 变量 `--nt-speed`，入场/退场/绽开的每个时长与延迟都写成 `calc(Xms / var(--nt-speed))`（`paced()`）；下面写的都是 1× 时的时长。悬停、按压这类状态反馈（167ms / 90ms）不随速度变。
+     - `thumb-shown { fromX, fromY, speed }`：入场——从光标方向（±7px）滑出并以弹簧曲线放大（380ms），图标延迟 90ms 缩放淡入，随后一圈强调色光环扩散一次（720ms）。**不再有无限循环动画**。
      - `thumb-hover`（boolean）：悬停态——像 WinUI 强调色按钮：伪元素把纯色 `--nt-accent` 淡入（167ms，Fluent 减速曲线 `cubic-bezier(0, 0, 0, 1)`），两个字转 `--nt-on-accent`、箭头转 80% 不透明的 `--nt-on-accent`，圆盘轻微放大到 1.04、阴影略加深（仍为中性黑）。按下 `:active` 缩到 0.94，填充降到 86% 不透明（对应 AccentFillColorTertiary）。
-     - `thumb-hide`：140ms 淡出缩小到 0.72（`cubic-bezier(0.4, 0, 1, 1)`），Rust 150ms 后隐藏窗口。
+     - `thumb-hide`：140ms 淡出缩小到 0.72（`cubic-bezier(0.4, 0, 1, 1)`），Rust 150ms÷动画速度 后隐藏窗口。
      - `thumb-open`：点击后"绽开"——保持填充态，先胀到 1.16 再扩到 1.7 并淡出（260ms，`cubic-bezier(0.16, 1, 0.3, 1)`），与浮窗卡片从同一圆心展开衔接。
    - 静态样式类要压过 react-jss 的函数样式（动态样式表插在静态表之后）时须加 `!important`（如浮窗的 `cardRevealing`）。
 
@@ -152,6 +155,8 @@
    - **光球规则**（紧跟黑名单之后，均仅桌面端显示、只存本机）：
      - `orbPosition: 'selection' | 'cursor'`：默认 selection，「划词图标位置：选中文字旁 / 鼠标松开处」（`OrbPositionSelector`）。
      - `orbAvoidToolbars`：默认 true，「避开其他划词工具栏」。
+     - `orbOffInFullscreen`：默认 true，「全屏程序中不显示划词图标」——按下点的顶层窗口铺满所在显示器（含任务栏区域）就不出光球：全屏/无边框全屏游戏、全屏视频、幻灯片放映、浏览器 F11。带标题栏的最大化窗口（自动隐藏任务栏时也会铺满）和桌面（`Progman` / `WorkerW`）不算。快捷键取词不受影响。
+     - `motionSpeed`：默认 1.2，「动画速度」0.8× / 1× / 1.2× / 1.5× / 2×（`src/common/motionSpeed.ts` 的 `MOTION_SPEEDS`，读取时夹到 0.5–3）。光球入场/退场/绽开、浮窗展开与解体的时长都除以它；Rust 的 `config::motion_speed()` 同样缩放 `ORB_FADE` / `ORB_BLOOM`，并随 `thumb-shown.speed`、`inline-lookup-shown.motionSpeed` 下发给页面（每次显示都重读，改设置立即生效）。
      - `orbHideOnIdle` + `orbIdleSeconds`：默认 false / 8 秒（1–600）。
      - `orbHideOnLeave` + `orbLeaveDistance`：默认 false / 160 逻辑像素（40–2000）。
      - `orbHideOnScroll`、`orbHideOnKeyboard`、`orbHideOnOtherButtons`：均默认 false。
@@ -169,7 +174,7 @@
 
 8. **[src-tauri/src/mouse_hook.rs](src-tauri/src/mouse_hook.rs)**（新增：划词手势与光球生命周期）
    - 钩子回调只把左键按下/松开（附 `GetCursorPos` 与时间戳）投递到通道；光球可见时才额外投递移动、滚轮与右键/中键按下（`OtherPress`）。任何慢操作（Tauri 窗口查询、剪贴板）都在 `selection-hook-worker` 线程，避免超过 `LowLevelHooksTimeout` 被系统静默摘钩。
-   - 资格判定见上方链路图；"文本类光标"= I 形光标或应用自绘光标（如编辑器左侧整行选择的反向箭头），系统标准箭头/手形/缩放/十字/忙碌/隐藏光标一律不触发。全屏只排除 `QUNS_RUNNING_D3D_FULL_SCREEN` 与 `QUNS_PRESENTATION_MODE`——`QUNS_BUSY` 会因副屏任意无边框全屏窗口（视频、阅读器）而成立，不能用。
+   - 资格判定见上方链路图；"文本类光标"= I 形光标或应用自绘光标（如编辑器左侧整行选择的反向箭头），系统标准箭头/手形/缩放/十字/忙碌/隐藏光标一律不触发。独占全屏用 `QUNS_RUNNING_D3D_FULL_SCREEN` 与 `QUNS_PRESENTATION_MODE` 判定（始终生效）——`QUNS_BUSY` 会因副屏任意无边框全屏窗口（视频、阅读器）而成立，不能用。无边框全屏另由 `platform::fullscreen_window_at()` 按**按下点的那个窗口**判定（`orbOffInFullscreen`）：实测《少女前线2：追放》（Unity，`UnityWndClass`）是 `WS_POPUP` 无标题栏、窗口矩形 = 显示器矩形，`SHQueryUserNotificationState` 只报 `QUNS_BUSY`，光标是游戏自绘的（不在标准光标列表里，会被当成"文本类光标"），UIA 读不到 → 旧逻辑出惰性光球。另外两道与设置无关的关卡：`cursor_confined_to_window_at()`（`GetClipCursor` 把光标关在按下点的窗口里——窗口化游戏、虚拟机）与惰性光球的 `cursor_is_ibeam() || 有插入符` 条件。
    - `GESTURE` 计数让三击只读一次选区；`READING` 互斥保证同一时刻只有一个取词。
    - **Phase C**：worker 记录 `sequence_text_cursor`——同一连击序列里任一次按下是文本光标，后续几击都算文本光标（Win11 记事本在第三击时把光标换成箭头，之前三击选整行不出光球）。`blocked_app_at(x, y)` 在出光球前查黑名单：`platform::process_names_at` 从 `WindowFromPoint` 的窗口沿 `GetAncestor(GA_PARENT)` 一直走到顶层窗口（`GA_ROOT`），收集沿途**每个不同进程**的文件名（`QueryFullProcessImageNameW`），任一在名单里就不出光球。这样能拦住嵌在别的程序窗口里的子窗口：WPS Office 整合模式下，外框 `OpusApp` 属于 wps.exe，表格区 `XLMAIN` / `EXCEL7` 属于 et.exe，所以填 `et.exe` 只屏蔽 WPS 表格、不影响 WPS 文字。匹配逻辑在纯函数 `is_blocked_app`（有单元测试）。
    - 光球：`show_orb` 记录命中区（`orb_origin` 算出的 36×DPI 方框，命中按其内切圆判定，比画出来的 32px 圆盘略大）与前台窗口，窗口按 `THUMB_WINDOW_LOGICAL_SIZE`（72）向四周扩出边距、圆心不变；`fade_out_orb` 发 `thumb-hide` 并在 150ms 后 `close_thumb`（`ORB_EPOCH` 防止误关新光球）；`dismiss_orb_now` 立即关闭（快捷键取词时）。
@@ -185,7 +190,7 @@
      - `selection_candidates(lines, scale, work)`：末行行尾右侧（垂直居中，间距 `ORB_BESIDE_GAP` 2px）→ 末行下方右对齐 → 首行上方左对齐 → 首行左侧；放不进工作区的跳过，全都不行就钳制第一个。`cursor_candidates`：`orb_origin` → 松开点右下 → 左上。选区包围盒 `sel_*` 改用这些行矩形，光球从行尾"冒出"。
      - `spot_taken(spot, size, scale, app)` 查圆心与四角（内缩 4px）五个点：`platform::foreign_window_at`（`WindowFromPoint` → `GA_ROOT` 既不是来源窗口也不是本程序窗口，例如别的划词软件的浮条），或 `selection::app_controls_at` → `uia::controls_at`（`ElementFromPoint` 及其最多两层父元素是 Button / SplitButton / CheckBox / ToolBar / Menu / MenuBar / MenuItem / ToolTip，例如 Antigravity 选中文字后的 Quote / Side Question 浮条）。
      - `recheck_orb_spot(epoch, candidates)`：`ORB_AVOID_RECHECKS` 依次睡 250 / 400 / 600ms 再查；当前位置被占且光标不在光球上时，按 epoch 改 `ORB.left/top`，`show_thumb` 带上从旧位置指向新位置的方向重放入场；挪动期间光球已淡出则再关一次窗口。
-   - 点击光球 → `activate_orb` 先 `bloom_orb()`（取走 `ORB`、立刻恢复点击穿透、发 `thumb-open`，`ORB_BLOOM` = 260ms 后按 epoch 关窗），再以选区纵向范围计算 `LookupAnchor { x, top: min(sel_top, 点击点), bottom: max(sel_bottom, 点击点), origin: Some(光球圆心) }`，浮窗不会盖住刚选的那几行，并从光球处展开。
+   - 点击光球 → `activate_orb` 先 `bloom_orb()`（取走 `ORB`、立刻恢复点击穿透、发 `thumb-open`，`ORB_BLOOM` = 260ms÷动画速度 后按 epoch 关窗），再以选区纵向范围计算 `LookupAnchor { x, top: min(sel_top, 点击点), bottom: max(sel_bottom, 点击点), origin: Some(光球圆心) }`，浮窗不会盖住刚选的那几行，并从光球处展开。
    - **Phase B**：`ORB_TEXT: Mutex<Option<String>>`（`None` = 惰性光球）；光球位置由纯函数 `orb_origin(press, release, multi_click, scale, work_area)` 计算（有单元测试），工作区来自 `platform::work_area_at`（`GetMonitorInfoW`）；惰性光球点击后在新线程里 `platform::restore_foreground(orb.foreground)` → 等 60ms → 复制取词 → 打开浮窗。
 
 9. **[src-tauri/src/selection.rs](src-tauri/src/selection.rs)**（新增：保留剪贴板的取词）
@@ -247,7 +252,7 @@
 | `change-text` | Rust → 全局广播 | `string`：新选中的原文。**总在窗口显示之前发出**。`translator` 触发翻译，`inline_lookup` 记 `pendingSource` 并立刻切入骨架屏。 |
 | `translated-text-chunk` | `translator` → `inline_lookup` | `{ text, originalText, sourceLang, targetLang, actionMode, actionName, provider, done, isLoading, error, errorStatus?, runText, runMode?, runTarget?, renderFormat?, isWordMode, reasoning?, thinkingStartedAt?, thinkingEndedAt? }`。`runText` / `runMode` / `runTarget` 是 `text` 所属那次运行的原文、模式与目标语言（与 `originalText` / `actionMode` / `targetLang` 不一致 = 新运行尚未开始，浮窗保持骨架）；`renderFormat` 为当前 Action 的 `outputRenderingFormat`；`isWordMode` 为词典模式；`reasoning` 为推理文本，`thinking*` 为墙钟毫秒（从缓存恢复时为 `0..thinkingMs`）；`errorStatus` 为 HTTP 状态码；`heldChars`（Phase C）有值表示该原文超过 8000 字、正等待确认，浮窗显示长文本提示卡。 |
 | `inline-lookup-ready` | `inline_lookup` → `translator` | `{}`：极简窗首次挂载或重新显示时主动拉取最新快照，消除冷启动竞态。 |
-| `inline-lookup-shown` | Rust → `inline_lookup` | `{ showSeq: number, placement: { placement: 'below' \| 'above', originX, originY, anchorX, anchorTop, anchorBottom, gap, workX, workY, workWidth, workHeight, scale } \| null, inPlace: boolean, sourceEditable: boolean }`（物理像素）。`originX` / `originY` 是卡片展开的起点（光球圆心），见 `windows.rs` 的 `LookupAnchor.origin`；前端用 `revealOrigin()` 换算到卡片坐标。`placement` 为 `null` 表示沿用原位置（已固定的浮窗再次显示）；`inPlace` 为真时只原地刷新（`refreshTick`），不重放入场；`sourceEditable` 决定是否显示「替换」。前端据此作废进行中的关闭、重放入场、锚定生长方向。首次显示会创建窗口，页面来不及收这个事件，靠 `getInlineLookupShown()` 补取。 |
+| `inline-lookup-shown` | Rust → `inline_lookup` | `{ showSeq: number, placement: { placement: 'below' \| 'above', originX, originY, anchorX, anchorTop, anchorBottom, gap, workX, workY, workWidth, workHeight, scale } \| null, inPlace: boolean, sourceEditable: boolean, motionSpeed: number }`（物理像素）。`motionSpeed` 是当前动画速度，展开与解体的时长都除以它。`originX` / `originY` 是卡片展开的起点（光球圆心），见 `windows.rs` 的 `LookupAnchor.origin`；前端用 `revealOrigin()` 换算到卡片坐标。`placement` 为 `null` 表示沿用原位置（已固定的浮窗再次显示）；`inPlace` 为真时只原地刷新（`refreshTick`），不重放入场；`sourceEditable` 决定是否显示「替换」。前端据此作废进行中的关闭、重放入场、锚定生长方向。首次显示会创建窗口，页面来不及收这个事件，靠 `getInlineLookupShown()` 补取。 |
 | `inline-lookup-dismiss` | `translator` → `inline_lookup` | `{}`：请浮窗走正常退场流程（动画 → `dismissInlineLookupWindow`）。打开设置页时使用。 |
 | `inline-lookup-switch-mode` | `inline_lookup` → `translator` | `{ mode: 'translate' \| 'polishing' \| 'summarize' \| 'analyze', cached?: { source, text, targetLang?, isWordMode, reasoning?, thinkingMs? } }`：切换 Action 并立即重新流式生成；带 `cached` 时 translator 直接采用这份结果（含思考时长），不重新请求。 |
 | `inline-lookup-confirm-long` | `inline_lookup` → `translator` | `{}`（Phase C）：用户确认处理被暂扣的长文本，translator 调 `forceTranslate()` 放行。 |
@@ -255,10 +260,10 @@
 | `inline-lookup-set-target-lang` | `inline_lookup` → `translator` | `{ lang: LangCode }`：改目标语言（同时 `stopAutomaticallyChangeTargetLang`）并重新运行。 |
 | `inline-lookup-retry` | `inline_lookup` → `translator` | `{}`：调用 `forceTranslate()` 绕过缓存重新生成。 |
 | `inline-lookup-open-settings` | `inline_lookup` → `translator` | `{}`：打开完整窗口并直接切到设置页，同时通过 `inline-lookup-dismiss` 收起极简窗。 |
-| `thumb-shown` | Rust → `thumb` | `{ fromX: -1\|0\|1, fromY: -1\|0\|1 }`：光球重放入场（从光标方向滑出），同时清除退场/悬停态。 |
+| `thumb-shown` | Rust → `thumb` | `{ fromX: -1\|0\|1, fromY: -1\|0\|1, speed: number }`：光球重放入场（从光标方向滑出），同时清除退场/悬停态；`speed` 是动画速度，入场/退场/绽开的时长都除以它。 |
 | `thumb-hover` | Rust → `thumb` | `boolean`：光标进入/离开圆形命中区。同时 Rust 切换窗口的点击穿透。 |
-| `thumb-hide` | Rust → `thumb` | `()`：播放 140ms 退场动画；Rust 150ms 后隐藏窗口。 |
-| `thumb-open` | Rust → `thumb` | `()`：光球被点击，播放 260ms"绽开"；Rust 260ms 后隐藏窗口，浮窗同时从圆心展开。 |
+| `thumb-hide` | Rust → `thumb` | `()`：播放 140ms 退场动画；Rust 150ms 后隐藏窗口（都是 1× 时长，实际除以动画速度）。 |
+| `thumb-open` | Rust → `thumb` | `()`：光球被点击，播放 260ms"绽开"；Rust 260ms 后隐藏窗口，浮窗同时从圆心展开（1× 时长，实际除以动画速度）。 |
 
 **相关命令**（`src/tauri/bindings.ts` → Rust）：
 
@@ -289,8 +294,9 @@
   - 窗口入场：`240ms cubic-bezier(0.16, 1, 0.3, 1)`（丝滑减速阻尼）
   - 窗口退场：`130ms cubic-bezier(0.4, 0, 1, 1)`（利落收起）
   - 弹簧交互（滑块、图钉、光球、复制变形）：`240ms~280ms cubic-bezier(0.34, 1.56, 0.64, 1)`（轻微过冲回弹）
+  - **动画速度**（`motionSpeed`，默认 1.2×）：光球与浮窗的入场、展开、收起、解体时长都除以它；下面写的是 1× 时的数值。
   - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（右上角按钮、结果区、信息行、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。
-  - 浮窗 → 关闭（解体）：**从展开的起点开始、沿展开的方向解体**。展开是从原点（光球圆心；没有光球时是卡片左上角 (18, 18)）向外长出一个圆，关闭则是在同一个原点开一个向外扩大的「洞」：`frame`（卡片外 12px 的阴影缓冲层）上挂 `mask-image: radial-gradient(circle at 原点, transparent var(--nt-dissolve-radius), #000 calc(var(--nt-dissolve-radius) + 56px))`，用 Web Animations 让注册过的自定义属性 `--nt-dissolve-radius`（`CSS.registerProperty`，`<length>`，否则渐变不能插值）在 440ms 内从 -56px 走到 frame 的最远角，曲线是 Fluent 的 easy ease `cubic-bezier(0.33, 0, 0.67, 1)`。56px 的软边让卡片像被「吹散」而不是被硬切。遮罩放在 frame 而不是卡片上，是因为卡片上的 mask 会按 border-box 裁掉阴影，第一帧阴影就会突然消失。同时每个 `data-reveal` 行在软边碰到它时开始淡出、模糊 2px、朝远离原点的方向漂移 4px，到洞扫过它一半时消失（`bezierTimeFor` 反解曲线算出这两个时刻），所以内容是一行行先散开，玻璃底再被扫掉。卡片挂 `cardDissolving`（透明休眠），解体期间用一个 opacity 1→1 的动画顶住。`DISSOLVE_DURATION` 440ms，窗口 `EXIT_MS` 450ms 后隐藏。浏览器不支持 `CSS.registerProperty` 或系统开启"减少动态效果"时仍用 130ms 的 CSS `cardExit`。重新显示时清理函数取消动画并移除 frame 的遮罩，再播展开。
+  - 浮窗 → 关闭（解体）：**从展开的起点开始、沿展开的方向解体**。展开是从原点（光球圆心；没有光球时是卡片左上角 (18, 18)）向外长出一个圆，关闭则是在同一个原点开一个向外扩大的「洞」：`frame`（卡片外 12px 的阴影缓冲层）上挂 `mask-image: radial-gradient(circle at 原点, transparent var(--nt-dissolve-radius), #000 calc(var(--nt-dissolve-radius) + 56px))`，用 Web Animations 让注册过的自定义属性 `--nt-dissolve-radius`（`CSS.registerProperty`，`<length>`，否则渐变不能插值）在 440ms 内从 -56px 走到 frame 的最远角，曲线是 Fluent 的 easy ease `cubic-bezier(0.33, 0, 0.67, 1)`。56px 的软边让卡片像被「吹散」而不是被硬切。遮罩放在 frame 而不是卡片上，是因为卡片上的 mask 会按 border-box 裁掉阴影，第一帧阴影就会突然消失。同时每个 `data-reveal` 行在软边碰到它时开始淡出、模糊 2px、朝远离原点的方向漂移 4px，到洞扫过它一半时消失（`bezierTimeFor` 反解曲线算出这两个时刻），所以内容是一行行先散开，玻璃底再被扫掉。卡片挂 `cardDissolving`（透明休眠），解体期间用一个 opacity 1→1 的动画顶住。`DISSOLVE_DURATION` 440ms（1×；`dissolveDuration(speed)` 换算），窗口在解体结束后再等 10ms 隐藏。浏览器不支持 `CSS.registerProperty` 或系统开启"减少动态效果"时仍用 130ms 的 CSS `cardExit`。重新显示时清理函数取消动画并移除 frame 的遮罩，再播展开。
   - 光球：Windows 11 原生风格——32px 中性圆盘，A 在左下、文 在右上、中间两道弧形箭头（A 中性墨色、文 系统强调色、箭头浅灰，Segoe UI Variable + 微软雅黑 UI）；悬停填充纯色强调色、字和箭头都转白（深色主题转黑）。阴影只用中性黑的柔和三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
 
 ---
@@ -360,6 +366,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 6. **⚠️ 取词判定的已知边界**
    - 依赖"文本类光标"：极少数用系统标准箭头选文字的程序（例如在网页正文左侧空白处开始拖选）只有在松开时光标回到 I 形才会出光球；快捷键取词不受影响。
    - 兼容模式（或 UI Automation 读不到的程序）下，目标程序自己的 Ctrl+C 仍会把选中文本记入 Win+V 剪贴板历史（我们只能给"还原"那次写入打排除标记）；智能模式下支持 TextPattern 的程序（记事本、Office、浏览器等）完全不碰剪贴板。
+   - 惰性光球（UIA 读不到选区的程序）只在系统 I 形光标或有文本插入符时出现：自绘 I 形光标、又不支持 TextPattern 的冷门程序拖选后不会出光球，用快捷键取词。
    - 三击：部分编辑器（Win11 记事本）第三击时光标已不是 I 形，所以文本光标判定按"整个连击序列"算（Phase C 修复）。改动光标判定时别把它退回到逐击判断。
    - 黑名单按**按下点下方窗口**的进程判定（不是前台窗口）：跨程序拖选以起点为准。宿主窗口与内嵌子窗口的进程都会被检查，屏蔽宿主（如 wps.exe）会连带屏蔽它里面的所有组件。
    - 快捷键浮窗锚点：插入符矩形来自目标线程坐标，DPI 不感知的老程序在缩放屏上可能偏移；超出鼠标所在屏或高度超过半屏时自动退回鼠标定位。

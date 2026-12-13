@@ -303,7 +303,7 @@ pub fn show_thumb(x: i32, y: i32, size: i32, from: (i32, i32)) {
         let _ = handle.emit_to(
             THUMB_WIN_NAME,
             "thumb-shown",
-            json!({ "fromX": from.0, "fromY": from.1 }),
+            json!({ "fromX": from.0, "fromY": from.1, "speed": crate::config::motion_speed() }),
         );
     }
 }
@@ -1439,6 +1439,8 @@ struct InlineShownPayload {
     in_place: bool,
     /// The selection came from a control that accepts input.
     source_editable: bool,
+    /// The user's motion speed, for the unfold and the dissolve.
+    motion_speed: f64,
 }
 
 /// The latest `inline-lookup-shown` payload, for a page that loads after it.
@@ -1684,6 +1686,7 @@ pub fn show_inline_lookup_window(
         placement,
         in_place,
         source_editable: SOURCE_EDITABLE.load(Ordering::Acquire),
+        motion_speed: crate::config::motion_speed(),
     };
     // The first show creates the window: its page is still loading and
     // misses the event, so it asks for this on load.

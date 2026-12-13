@@ -75,6 +75,7 @@ import { WebDAVSettings } from './WebDAVSettings'
 import { SettingsGroup, SettingsRow } from './SettingsRow'
 import settingsRowStyles from './SettingsRow.module.css'
 import { SegmentedControl } from './SegmentedControl'
+import { MOTION_SPEEDS, motionSpeedOf } from '../motionSpeed'
 import { settingKeys } from '../settings-schema'
 import { SyncError, type SettingsChanges } from '../webdav-sync'
 import { applyWebDAVChanges, getWebDAVState, withWebDAVLock } from '../webdav-schedule'
@@ -258,6 +259,26 @@ function OrbPositionSelector({ value, onChange, onBlur }: IOrbPositionSelectorPr
                 { label: t('Beside the selection'), id: 'selection' },
                 { label: t('At the mouse'), id: 'cursor' },
             ]}
+        />
+    )
+}
+
+interface IMotionSpeedSelectorProps {
+    value?: number
+    onChange?: (value: number) => void
+    onBlur?: () => void
+}
+
+function MotionSpeedSelector({ value, onChange, onBlur }: IMotionSpeedSelectorProps) {
+    const { t } = useTranslation()
+
+    return (
+        <SegmentedControl<number>
+            aria-label={t('Animation speed')}
+            value={motionSpeedOf(value)}
+            onChange={onChange}
+            onBlur={onBlur}
+            options={MOTION_SPEEDS.map((speed) => ({ label: `${speed}×`, id: speed }))}
         />
     )
 }
@@ -3881,6 +3902,18 @@ export function InnerSettings({
                             )}
                             {isTauri && (
                                 <FormItem
+                                    compact
+                                    name='orbOffInFullscreen'
+                                    label={t('No selection icon in full-screen apps')}
+                                    caption={t(
+                                        'Covers full-screen and borderless full-screen games, videos and slide shows. The hotkey still works there.'
+                                    )}
+                                >
+                                    <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
                                     name='orbPosition'
                                     label={t('Selection icon position')}
                                     caption={t(
@@ -3900,6 +3933,17 @@ export function InnerSettings({
                                     )}
                                 >
                                     <MyCheckbox onBlur={onBlur} />
+                                </FormItem>
+                            )}
+                            {isTauri && (
+                                <FormItem
+                                    name='motionSpeed'
+                                    label={t('Animation speed')}
+                                    caption={t(
+                                        'How fast the selection icon and the popup appear, unfold and fold away. 1.2× is the default.'
+                                    )}
+                                >
+                                    <MotionSpeedSelector onBlur={onBlur} />
                                 </FormItem>
                             )}
                             {isTauri && (

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { emitTo, listen, type Event, type UnlistenFn } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { DISSOLVE_DURATION, InlineLookup, type InlinePlacement } from '../../common/components/InlineLookup'
+import { dissolveDuration, InlineLookup, type InlinePlacement } from '../../common/components/InlineLookup'
+import { DEFAULT_MOTION_SPEED, motionSpeedOf } from '../../common/motionSpeed'
 import { setupAnalysis } from '../../common/analysis'
 import { commands } from '../bindings'
 import '../../common/i18n.js'
@@ -53,10 +54,12 @@ interface ShownPayload {
     inPlace?: boolean
     /** The control the text was selected in accepts input. */
     sourceEditable?: boolean
+    /** The user's motion speed, read by Rust on every show. */
+    motionSpeed?: number
 }
 
-/** The card dissolves for this long before the window hides. */
-const EXIT_MS = DISSOLVE_DURATION + 10
+/** The card dissolves (`dissolveDuration`) and the window waits this much longer before hiding. */
+const EXIT_SLACK_MS = 10
 const PENDING_TIMEOUT_MS = 2000
 
 export function InlineLookupWindow() {
@@ -82,6 +85,9 @@ export function InlineLookupWindow() {
     const [enterTick, setEnterTick] = useState(0)
     // The Windows accent, read again on every show so a change applies at once.
     const [accent, setAccent] = useState(DEFAULT_ACCENT_PALETTE)
+    const [motionSpeed, setMotionSpeed] = useState(DEFAULT_MOTION_SPEED)
+    const motionSpeedRef = useRef(motionSpeed)
+    motionSpeedRef.current = motionSpeed
     useEffect(() => {
         commands
             .getSystemAccent()
@@ -184,6 +190,7 @@ export function InlineLookupWindow() {
             closingRef.current = false
             showSeqRef.current = payload.showSeq ?? 0
             if (payload.sourceEditable !== undefined) setSourceEditable(payload.sourceEditable)
+            if (payload.motionSpeed !== undefined) setMotionSpeed(motionSpeedOf(payload.motionSpeed))
             if (inPlace) {
                 setRefreshTick((n) => n + 1)
             } else {
@@ -352,7 +359,7 @@ export function InlineLookupWindow() {
         autoRetryDeadlineRef.current = undefined
         setAutoRetryLeft(undefined)
         setExiting(true)
-        await new Promise((r) => setTimeout(r, EXIT_MS))
+        await new Promise((r) => setTimeout(r, dissolveDuration(motionSpeedRef.current) + EXIT_SLACK_MS))
         // Re-shown during the exit animation: stay open.
         if (token !== closeTokenRef.current) return
         try {
@@ -605,6 +612,7 @@ export function InlineLookupWindow() {
                             refreshTick={refreshTick}
                             placement={placement}
                             accent={accent}
+                            motionSpeed={motionSpeed}
                             sourceEditable={sourceEditable}
                             autoRetryLeft={autoRetryLeft}
                             longTextChars={longTextChars}

@@ -5,6 +5,7 @@ import { useTheme } from '@/common/hooks/useTheme'
 import { IThemedStyleProps } from '@/common/types'
 import { commands } from '../bindings'
 import { accentVariables, DEFAULT_ACCENT_PALETTE, samePalette } from '@/common/systemAccent'
+import { DEFAULT_MOTION_SPEED, motionSpeedOf } from '@/common/motionSpeed'
 
 // The orb, drawn the way Windows 11 draws its own controls: a small neutral
 // disc carrying the translate mark in the system's own type (Segoe UI
@@ -14,7 +15,8 @@ import { accentVariables, DEFAULT_ACCENT_PALETTE, samePalette } from '@/common/s
 // WinUI accent button. It
 // sits centred in a larger transparent window so its shadow and motion never
 // meet the window's edge. Rust drives every state:
-// - `thumb-shown` { fromX, fromY }: enter, sliding out from the cursor
+// - `thumb-shown` { fromX, fromY, speed }: enter, sliding out from the
+//   cursor; every enter / leave / open duration is divided by `speed`
 // - `thumb-hover` boolean: the cursor is over the disc (the window only
 //   takes clicks then, so CSS :hover would stick when it stops)
 // - `thumb-hide`: fade away; Rust hides the window after ORB_FADE
@@ -28,11 +30,15 @@ const FLUENT_EASE = 'cubic-bezier(0, 0, 0, 1)'
 const FLUENT_NORMAL = '167ms'
 const DISC = 32
 
+/** A duration at the user's motion speed (`--nt-speed`, set on the stage). */
+const paced = (ms: number) => `calc(${ms}ms / var(--nt-speed, ${DEFAULT_MOTION_SPEED}))`
+
 type Phase = 'enter' | 'leave' | 'open'
 
 interface ShownPayload {
     fromX?: number
     fromY?: number
+    speed?: number
 }
 
 const useStyles = createUseStyles({
@@ -119,16 +125,16 @@ const useStyles = createUseStyles({
         'position': 'relative',
         'width': `${DISC}px`,
         'height': `${DISC}px`,
-        'animation': `$discIn 380ms ${SPRING} both`,
+        'animation': `$discIn ${paced(380)} ${SPRING} both`,
         '@media (prefers-reduced-motion: reduce)': {
             animationDuration: '1ms',
         },
     },
     'leave': {
-        animation: `$discOut 140ms ${EASE_IN} forwards`,
+        animation: `$discOut ${paced(140)} ${EASE_IN} forwards`,
     },
     'open': {
-        animation: `$discBloom 260ms ${EASE_OUT} forwards`,
+        animation: `$discBloom ${paced(260)} ${EASE_OUT} forwards`,
     },
     'ring': {
         'position': 'absolute',
@@ -137,7 +143,7 @@ const useStyles = createUseStyles({
         'boxShadow': '0 0 0 1.5px var(--nt-accent)',
         'opacity': 0,
         'pointerEvents': 'none',
-        'animation': `$ringPing 720ms ${EASE_OUT} 200ms both`,
+        'animation': `$ringPing ${paced(720)} ${EASE_OUT} ${paced(200)} both`,
         '@media (prefers-reduced-motion: reduce)': {
             display: 'none',
         },
@@ -200,7 +206,7 @@ const useStyles = createUseStyles({
         'overflow': 'visible',
         'pointerEvents': 'none',
         'textRendering': 'geometricPrecision',
-        'animation': `$glyphIn 320ms ${EASE_OUT} 90ms both`,
+        'animation': `$glyphIn ${paced(320)} ${EASE_OUT} ${paced(90)} both`,
         '@media (prefers-reduced-motion: reduce)': {
             animation: 'none',
         },
@@ -233,7 +239,7 @@ const useStyles = createUseStyles({
         fontWeight: 700,
     },
     'glyphAway': {
-        animation: `$glyphAway 160ms ${EASE_IN} forwards`,
+        animation: `$glyphAway ${paced(160)} ${EASE_IN} forwards`,
     },
     'glyphHot': {
         '& text': {
@@ -254,6 +260,7 @@ export function ThumbWindow() {
     const [hover, setHover] = useState(false)
     const [from, setFrom] = useState({ x: 1, y: 1 })
     const [accent, setAccent] = useState(DEFAULT_ACCENT_PALETTE)
+    const [speed, setSpeed] = useState(DEFAULT_MOTION_SPEED)
 
     // Read on every show, so a new accent colour applies without a restart.
     const refreshAccent = useCallback(() => {
@@ -281,6 +288,7 @@ export function ThumbWindow() {
                     // fromX/fromY point from the orb back to the cursor: it
                     // slides out of the selection's end.
                     setFrom({ x: event.payload?.fromX ?? 1, y: event.payload?.fromY ?? 1 })
+                    setSpeed(motionSpeedOf(event.payload?.speed))
                     setHover(false)
                     setPhase('enter')
                     setTick((n) => n + 1)
@@ -323,6 +331,7 @@ export function ThumbWindow() {
         // The A's ink: WinUI's primary text colour, a little softer.
         '--orb-ink': isDark ? 'rgba(255, 255, 255, 0.82)' : '#4d4d4d',
         '--orb-arrow': isDark ? 'rgba(255, 255, 255, 0.5)' : '#8a8a8a',
+        '--nt-speed': speed,
     } as CSSProperties
 
     return (

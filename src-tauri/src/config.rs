@@ -72,6 +72,26 @@ pub struct Config {
     /// Keep the orb off an app's own selection toolbar and other windows
     /// over the text (on by default).
     pub orb_avoid_toolbars: Option<bool>,
+    /// No orb over a window that fills its whole monitor: a game in
+    /// full-screen or borderless full-screen mode, a full-screen video or
+    /// slide show (on by default).
+    pub orb_off_in_fullscreen: Option<bool>,
+    /// How fast the orb and the popup move: every duration is divided by
+    /// it, so 1 is the original timing and 1.2 (the default) a fifth faster.
+    pub motion_speed: Option<f64>,
+}
+
+/// The default `motion_speed`.
+pub const DEFAULT_MOTION_SPEED: f64 = 1.2;
+
+/// The chosen motion speed, kept to a usable range.
+pub fn motion_speed() -> f64 {
+    get_config()
+        .ok()
+        .and_then(|config| config.motion_speed)
+        .filter(|speed| speed.is_finite())
+        .map(|speed| speed.clamp(0.5, 3.0))
+        .unwrap_or(DEFAULT_MOTION_SPEED)
 }
 
 static CONFIG_CACHE: Mutex<Option<Config>> = Mutex::new(None);

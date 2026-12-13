@@ -140,6 +140,8 @@ const fields = {
     selectionBlockedApps: 'string',
     orbPosition: oneOf(['selection', 'cursor']),
     orbAvoidToolbars: 'boolean',
+    orbOffInFullscreen: 'boolean',
+    motionSpeed: 'number',
     orbHideOnIdle: 'boolean',
     orbIdleSeconds: 'number',
     orbHideOnLeave: 'boolean',

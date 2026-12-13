@@ -5,6 +5,7 @@ import { SpeakerIcon } from './SpeakerIcon'
 import { IThemedStyleProps } from '../types'
 import { useTheme } from '../hooks/useTheme'
 import { useSettings } from '../hooks/useSettings'
+import { DEFAULT_MOTION_SPEED, motionSpeedOf } from '../motionSpeed'
 import { useTranslation } from 'react-i18next'
 import { isDesktopApp, setSettings as persistSettings } from '../utils'
 import { getLangConfig, LangCode } from '../lang'
@@ -1202,6 +1203,11 @@ const REVEAL_ROW_DURATION = 300
  * EXIT_MS).
  */
 export const DISSOLVE_DURATION = 440
+
+/** The dissolve's length at a motion speed (durations are divided by it). */
+export function dissolveDuration(speed: number): number {
+    return DISSOLVE_DURATION / motionSpeedOf(speed)
+}
 /** Fluent's "easy ease": the hole opens gently, crosses, and settles. */
 const DISSOLVE_CURVE = [0.33, 0, 0.67, 1] as const
 const DISSOLVE_EASING = `cubic-bezier(${DISSOLVE_CURVE.join(', ')})`
@@ -1374,6 +1380,8 @@ export interface InlineLookupProps {
     placement?: InlinePlacement | null
     /** The Windows accent palette; the popup's accent follows it. */
     accent?: AccentPalette
+    /** The user's motion speed: the unfold and the dissolve take 1/speed as long. */
+    motionSpeed?: number
     /** The selection came from a control that accepts input: offer "替换". */
     sourceEditable?: boolean
     /** Seconds until the automatic retry after a rate limit. */
@@ -1415,6 +1423,7 @@ export function InlineLookup({
     refreshTick = 0,
     placement = null,
     accent = DEFAULT_ACCENT_PALETTE,
+    motionSpeed = DEFAULT_MOTION_SPEED,
     sourceEditable = false,
     autoRetryLeft,
     longTextChars,
@@ -1746,17 +1755,21 @@ export function InlineLookup({
     // circle growing from that point, the card scaling up from it, and its
     // rows easing in one after another.
     const reveal = useMemo(() => (prefersReducedMotion() ? null : revealOrigin(placement)), [placement])
+    const speed = motionSpeedOf(motionSpeed)
+    const speedRef = useRef(speed)
+    speedRef.current = speed
     useLayoutEffect(() => {
         const card = cardRef.current
         if (!card || enterTick === 0 || !reveal || typeof card.animate !== 'function') return
         const frames = revealKeyframes(card, reveal)
+        const pace = speedRef.current
         card.style.transformOrigin = frames.at
-        const animations = [card.animate(frames.card, { duration: REVEAL_DURATION, easing: REVEAL_EASING })]
+        const animations = [card.animate(frames.card, { duration: REVEAL_DURATION / pace, easing: REVEAL_EASING })]
         card.querySelectorAll<HTMLElement>(':scope > [data-reveal]').forEach((row, index) => {
             animations.push(
                 row.animate(frames.row, {
-                    duration: REVEAL_ROW_DURATION,
-                    delay: REVEAL_ROW_DELAY + index * REVEAL_ROW_STEP,
+                    duration: REVEAL_ROW_DURATION / pace,
+                    delay: (REVEAL_ROW_DELAY + index * REVEAL_ROW_STEP) / pace,
                     easing: REVEAL_EASING,
                     fill: 'backwards',
                 })
@@ -1778,6 +1791,8 @@ export function InlineLookup({
         if (!exiting || !card || !frame || enterTickRef.current === 0 || typeof card.animate !== 'function') return
         if (prefersReducedMotion() || !canDissolve()) return
         const origin = revealRef.current ?? DISSOLVE_FALLBACK_ORIGIN
+        const pace = speedRef.current
+        const duration = dissolveDuration(pace)
         const frameBox = frame.getBoundingClientRect()
         const cardBox = card.getBoundingClientRect()
         const inFrame = (box: DOMRect): Box => ({
@@ -1793,7 +1808,7 @@ export function InlineLookup({
         // The hole's radius runs from -FEATHER (nothing hidden yet) to the
         // farthest corner (everything gone); this is when it reaches `radius`.
         const timeAt = (radius: number) =>
-            DISSOLVE_DURATION *
+            duration *
             bezierTimeFor(
                 DISSOLVE_CURVE,
                 Math.min(1, Math.max(0, (radius + DISSOLVE_FEATHER) / (end + DISSOLVE_FEATHER)))
@@ -1804,10 +1819,10 @@ export function InlineLookup({
         const animations = [
             frame.animate(
                 { [DISSOLVE_RADIUS]: [`${-DISSOLVE_FEATHER}px`, `${end}px`] },
-                { duration: DISSOLVE_DURATION, easing: DISSOLVE_EASING, fill: 'forwards' }
+                { duration, easing: DISSOLVE_EASING, fill: 'forwards' }
             ),
             // `cardDissolving` hides the card for good once the hole has passed.
-            card.animate({ opacity: [1, 1] }, { duration: DISSOLVE_DURATION }),
+            card.animate({ opacity: [1, 1] }, { duration }),
         ]
         card.querySelectorAll<HTMLElement>(':scope > [data-reveal]').forEach((row) => {
             const box = inFrame(row.getBoundingClientRect())
@@ -1831,7 +1846,7 @@ export function InlineLookup({
                         },
                     ],
                     {
-                        duration: Math.max(140, finish - start),
+                        duration: Math.max(140 / pace, finish - start),
                         delay: start,
                         easing: 'cubic-bezier(0.4, 0, 1, 1)',
                         fill: 'both',

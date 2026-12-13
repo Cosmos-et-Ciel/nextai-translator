@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { DEFAULT_MOTION_SPEED } from './motionSpeed'
 import { createParser } from 'eventsource-parser'
 import { IBrowser, ISettings } from './types'
 import { getUniversalFetch } from './universal-fetch'
@@ -120,6 +121,12 @@ export async function getSettings(): Promise<ISettings> {
     }
     if (settings.orbAvoidToolbars === undefined || settings.orbAvoidToolbars === null) {
         settings.orbAvoidToolbars = true
+    }
+    if (settings.orbOffInFullscreen === undefined || settings.orbOffInFullscreen === null) {
+        settings.orbOffInFullscreen = true
+    }
+    if (typeof settings.motionSpeed !== 'number') {
+        settings.motionSpeed = DEFAULT_MOTION_SPEED
     }
     if (typeof settings.orbIdleSeconds !== 'number') {
         settings.orbIdleSeconds = 8
