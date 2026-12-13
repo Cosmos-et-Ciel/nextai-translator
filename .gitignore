@@ -17,3 +17,6 @@ npm-error.log
 /test-results/
 /playwright-report/
 /playwright/.cache/
+
+# The installed app this repo deploys to (app.exe, uninstaller, stock backup)
+/app/

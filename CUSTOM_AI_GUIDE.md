@@ -14,10 +14,10 @@
 
 | 用途 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| **重构源码仓库** | `D:\.workspace\@Tools\NextAI-Translator-Custom` | 在此修改代码与编译 |
-| **编译产物** | `D:\.workspace\@Tools\NextAI-Translator-Custom\src-tauri\target\release\app.exe` | 内嵌 `dist/tauri` 前端资源 |
-| **实际运行目录** | `D:\.workspace\@Tools\NextAI-Translator\app.exe` | 桌面/开始菜单快捷方式指向此处，部署时覆盖此文件 |
-| **原版备份** | `D:\.workspace\@Tools\NextAI-Translator\app.exe.stock.bak` | 上游原版 v0.6.81 备份 |
+| **源码仓库（总目录）** | `D:\.workspace\@Tools\NextAI-Translator` | 在此修改代码与编译；git 远端 `origin` = 自己的 fork（`AwesomeCiel/nextai-translator`），`upstream` = 上游 `nextai-translator/nextai-translator`，开发分支 `custom/minimal-ui` |
+| **编译产物** | `D:\.workspace\@Tools\NextAI-Translator\src-tauri\target\release\app.exe` | 内嵌 `dist/tauri` 前端资源 |
+| **实际运行目录** | `D:\.workspace\@Tools\NextAI-Translator\app\app.exe` | 仓库根下的 `app\`（`.gitignore` 忽略），即原版安装目录搬进来，含 `uninstall.exe` 与 macOS 专用的 `resources\`。桌面/开始菜单快捷方式、开机自启（`HKCU\...\Run` 的 `NextAI Translator`，带 `--silently`）、「已安装的应用」卸载信息（`HKCU\...\Uninstall\NextAI Translator`）、`HKCU\Software\yetone\NextAI Translator` 都指向这里。部署时覆盖此文件。**不要对仓库执行 `git clean -fdx`**，会连 `app\` 一起删掉 |
+| **原版备份** | `D:\.workspace\@Tools\NextAI-Translator\app\app.exe.stock.bak` | 上游原版 v0.6.81 备份 |
 | **用户配置目录** | `%APPDATA%\xyz.yetone.apps.openai-translator\config.json` | 含用户的 DeepSeek API Key 与设置；**切勿修改 `tauri.conf.json` 中的 `identifier`**，否则配置无法继承 |
 
 ---
@@ -310,7 +310,7 @@
 ```powershell
 # 1. 类型检查 + 构建前端 (约 10~15 秒)
 $env:PATH = "C:\Program Files\nodejs;$env:APPDATA\npm;" + $env:PATH
-Set-Location "D:\.workspace\@Tools\NextAI-Translator-Custom"
+Set-Location "D:\.workspace\@Tools\NextAI-Translator"
 & "$env:APPDATA\npm\pnpm.cmd" exec tsc --noEmit
 if ($LASTEXITCODE -ne 0) { exit 1 }
 & "$env:APPDATA\npm\pnpm.cmd" build-tauri-renderer
@@ -321,15 +321,15 @@ $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.e
 $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
 $cargoBin = "$env:USERPROFILE\.cargo\bin"
-cmd.exe /c "call `"$vcvars`" && set PATH=$cargoBin;%PATH% && cd /d `"D:\.workspace\@Tools\NextAI-Translator-Custom\src-tauri`" && cargo build --release"
+cmd.exe /c "call `"$vcvars`" && set PATH=$cargoBin;%PATH% && cd /d `"D:\.workspace\@Tools\NextAI-Translator\src-tauri`" && cargo build --release"
 if ($LASTEXITCODE -ne 0) { exit 1 }
 
 # 3. 停止旧进程 -> 覆盖部署 -> 强制修复完整性级别
-$destDir = "D:\.workspace\@Tools\NextAI-Translator"
+$destDir = "D:\.workspace\@Tools\NextAI-Translator\app"
 $destExe = "$destDir\app.exe"
 Get-Process | Where-Object { $_.Path -eq $destExe } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 600
-Copy-Item "D:\.workspace\@Tools\NextAI-Translator-Custom\src-tauri\target\release\app.exe" $destExe -Force
+Copy-Item "D:\.workspace\@Tools\NextAI-Translator\src-tauri\target\release\app.exe" $destExe -Force
 icacls $destDir /setintegritylevel "(OI)(CI)H" | Out-Null
 icacls $destExe /setintegritylevel "H" | Out-Null
 ```
@@ -351,19 +351,23 @@ icacls $destExe /setintegritylevel "H" | Out-Null
      - `SendInput` 模拟 `Ctrl+C` 取词与一键插入译文 → 对 High 窗口无效。
      - 结果是进程活着却没有任何入口（"卡住实例"）。
    - 进程实际完整性 = min(父进程级别, exe 标签级别)，所以标 `H` 只是去掉上限：在开启 UAC 的机器上由资源管理器（Medium）启动仍是 Medium，不会提权。
-   - 自检命令：`icacls D:\.workspace\@Tools\NextAI-Translator\app.exe | Select-String Mandatory` 应显示 `High Mandatory Level`；托盘图标首次注册成功后，`HKCU:\Control Panel\NotifyIconSettings` 下会出现 `ExecutablePath` 指向该 exe 的条目。
-3. **⚠️ 严禁从 AI 隔离终端直接拉起桌面 GUI**
+   - 自检命令：`icacls D:\.workspace\@Tools\NextAI-Translator\app\app.exe | Select-String Mandatory` 应显示 `High Mandatory Level`；托盘图标首次注册成功后，`HKCU:\Control Panel\NotifyIconSettings` 下会出现 `ExecutablePath` 指向该 exe 的条目。
+3. **⚠️ 搬动仓库目录后要重装依赖、改快捷方式**
+   - pnpm 在 Windows 上的 `node_modules` 链接是**绝对路径**，搬目录后全部失效：在新目录执行 `$env:CI = 'true'; pnpm.cmd install --offline --frozen-lockfile --config.confirmModulesPurge=false`（不设 CI 时它会弹确认并直接退出，什么也不做）。
+   - 运行目录变了还要同步：两个快捷方式、Run 自启项、Uninstall 的 `DisplayIcon` / `InstallLocation` / `UninstallString`、`HKCU\Software\yetone\NextAI Translator` 的默认值，以及 `app` 目录与 exe 的 H 完整性。
+   - 当前会话的工作目录无法重命名（"in use"），只能把里面的内容搬走，空目录留到会话结束后再删。
+4. **⚠️ 严禁从 AI 隔离终端直接拉起桌面 GUI**
    - AI 的命令执行环境位于独立的隐藏桌面（`exebox-...`）。从终端启动的 `app.exe` 会跑在隐藏桌面上，用户在真实桌面看不到窗口和托盘，而且因为 `tauri-plugin-single-instance` 单实例锁会阻止用户在真实桌面启动。
    - 部署完毕后应确认后台无隐藏 `app.exe` 进程，**请用户自己双击桌面快捷方式或 `app.exe` 启动**。
    - 若 AI 具备 computer use（桌面操控）能力，可用其 `open_application("NextAI Translator")` 在**真实桌面**启动并自行实测（托盘图标、记事本划词出光球、点光球弹出译文）；结束旧进程需先征得用户同意。
-4. **⚠️ 透明无边框窗口尺寸同步**
+5. **⚠️ 透明无边框窗口尺寸同步**
    - 修改 `ThumbWindow` 圆球大小时，须同时核对：`ThumbWindow.tsx` 的 `DISC`（圆盘直径）、`windows.rs` 的 `THUMB_WINDOW_LOGICAL_SIZE`（窗口须容下"圆盘 × 悬停放大 + 最远阴影"，否则又会出现方形裁切边）、`mouse_hook.rs` 的 `ORB_LOGICAL_SIZE`（命中区，略大于圆盘）/ `ORB_SIDE_OFFSET` / `ORB_LINE_OFFSET`、`InlineLookup.tsx` 的 `REVEAL_START_RADIUS`（展开起始半径 = 圆盘半径），并更新 `orb_origin` 的单元测试。
    - 光球的点击穿透靠 `WS_EX_LAYERED | WS_EX_TRANSPARENT`（实测 WebView2 在不设 `SetLayeredWindowAttributes` 的分层窗口里照常渲染）。**tao 在 `hide()` / `set_always_on_top()` 等调用里会按自己的标志位重写整个扩展样式**，把 `WS_EX_NOACTIVATE` 等全部抹掉——所以每次 `show_thumb` 都要重新 `apply_thumb_ex_style`，不能只在创建时设一次。
    - 修改 `InlineLookup` 卡片外框 `padding`、骨架屏高度或最小宽度时，须同时检查 `windows.rs` 中的 `min_inner_size` / `max_inner_size`、`INLINE_SKELETON_HEIGHT` / `INLINE_MIN_WIDTH` / `INLINE_MAX_WIDTH`，以及 `InlineLookup.tsx` 的 `MIN_WIDTH` / `MAX_WIDTH` / `MIN_HEIGHT` / `MAX_HEIGHT`，确保 dock 一行（模式图标 + 原文按钮 + 紧凑语种徽章 + 紧凑思考芯片 + 最多 6 个 24px 操作图标）在最小宽度（窗口 340 → 卡片约 316）下放得下、首帧定位与内容高度一致；改动 dock 内容时同步核对 `COMPACT_DOCK_WIDTH`。
-5. **⚠️ 低级鼠标钩子回调必须极快**
+6. **⚠️ 低级鼠标钩子回调必须极快**
    - `WH_MOUSE_LL` 回调里任何阻塞（Tauri 窗口查询会往返主线程、剪贴板、`SendInput`）都会拖慢全系统鼠标；超过 `LowLevelHooksTimeout` 后 Windows 会**静默摘掉钩子**，表现为"用着用着光球不出了"。新增逻辑一律放到 `mouse_hook.rs` 的 worker 线程。
    - `mouce` 的 `Drop` 不会卸载钩子，`bind_mouse_hook` 里用 `std::mem::forget` 让其与进程同寿，切勿重复调用。
-6. **⚠️ 取词判定的已知边界**
+7. **⚠️ 取词判定的已知边界**
    - 依赖"文本类光标"：极少数用系统标准箭头选文字的程序（例如在网页正文左侧空白处开始拖选）只有在松开时光标回到 I 形才会出光球；快捷键取词不受影响。
    - 兼容模式（或 UI Automation 读不到的程序）下，目标程序自己的 Ctrl+C 仍会把选中文本记入 Win+V 剪贴板历史（我们只能给"还原"那次写入打排除标记）；智能模式下支持 TextPattern 的程序（记事本、Office、浏览器等）完全不碰剪贴板。
    - 惰性光球（UIA 读不到选区的程序）只在系统 I 形光标或有文本插入符时出现：自绘 I 形光标、又不支持 TextPattern 的冷门程序拖选后不会出光球，用快捷键取词。
@@ -373,16 +377,16 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 8. **⚠️ 懒创建窗口与隐藏页面**
    - 浮窗由第一次显示创建，Rust 发出的第一条事件会在页面监听前丢失：新增"显示时才需要的状态"要么放进 `LAST_INLINE_SHOWN` 这类可补取的位置，要么让页面挂载后主动拉取。
    - 隐藏后的 WebView2 可能被挂起：需要在关闭浮窗后执行的命令（如替换），要在调用关闭**之前**发出，由 Rust 自己负责关窗。
-10. **⚠️ 不要用 `GetLastInputInfo` 判断"用户在打字"**
+9. **⚠️ 不要用 `GetLastInputInfo` 判断"用户在打字"**
    - 它记录的是任何输入（触控板接触、笔、注入事件、低级钩子看不到的鼠标报告），与键盘无关；光球曾因此随机秒消失。判断按键请用 `GetAsyncKeyState`，并忽略"开始观察时已按住"的键（Shift 扩选的自动重复）。
-11. **⚠️ UI Automation 的坐标与 Chromium 应用**
+10. **⚠️ UI Automation 的坐标与 Chromium 应用**
    - 本进程是 Per-Monitor v2，UIA 的 `ElementFromPoint` / `GetBoundingRectangles` 都是**物理像素**；150% 缩放屏上用逻辑坐标去查会查到别处（用 PowerShell 的 `System.Windows.Automation` 排查时同样要换算）。
    - Chromium / Electron 程序（Antigravity、VS Code、浏览器）在第一次被 UIA 查询时才开始构建无障碍树，最初几次 `ElementFromPoint` 可能只返回整块 Group；所以避让在出光球后还会再查三次，最后一次在约 1.25s。网页里的按钮只有写成 `<button>` 或 `role=button` 才会被识别为 Button。
-12. **⚠️ 注入式工具会弄崩 WebView2**
+11. **⚠️ 注入式工具会弄崩 WebView2**
    - RivaTuner Statistics Server / MSI Afterburner、部分录屏或游戏覆盖层会把 DLL 注入所有进程，可能让 msedgewebview2.exe 崩溃。应用会自动重启自愈（见上文），但根治要在 RTSS 里为 `msedgewebview2.exe` 建配置并把 Application detection level 设为 None。本机已建好：`D:\MSI Afterburner\RivaTuner Statistics Server\Profiles\msedgewebview2.exe.cfg`（`[Hooking] EnableHooking=0`、各 `Hook*=0`，与 RTSS 界面里选 None 写出的文件相同）。RTSSHooks64.dll 仍会经全局钩子载入浏览器进程，这是正常的，配置让它不再挂钩；RTSS 开机自启时读取配置。排查时先看 `EBWebView\Crashpad\reports` 有没有 `.dmp`、`watson_metadata` 里的 `ModuleName`。
-9. **⚠️ 调试 release 构建**
+12. **⚠️ 调试 release 构建**
    - release 版没有控制台也没有 devtools，`println!` 无处可看。临时排查可以让 `fetch.rs::log_perf_line` 追加写入 `%TEMP%` 下的日志文件、前端用 `commands.logPerfLine()` 打点；**排查完必须删掉**再提交。
-7. **⚠️ 勿提交任何用户密钥**
+13. **⚠️ 勿提交任何用户密钥**
    - 用户配置在 `%APPDATA%` 下，不进入本仓库；调试日志中打印配置时务必对 API Key 脱敏。
 
 ---
