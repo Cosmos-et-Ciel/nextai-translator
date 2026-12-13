@@ -7,9 +7,11 @@ import { commands } from '../bindings'
 import { accentVariables, DEFAULT_ACCENT_PALETTE, samePalette } from '@/common/systemAccent'
 
 // The orb, drawn the way Windows 11 draws its own controls: a small neutral
-// disc carrying "A文" in the system's own type (Segoe UI Variable and
-// Microsoft YaHei UI), the A in neutral ink and the 文 in the Windows accent
-// colour; on hover it fills with that accent like a WinUI accent button. It
+// disc carrying the translate mark in the system's own type (Segoe UI
+// Variable and Microsoft YaHei UI): an A low on the left in neutral ink, a 文
+// high on the right in the Windows accent colour, and two arcing arrows
+// between them, one each way. On hover it fills with that accent like a
+// WinUI accent button. It
 // sits centred in a larger transparent window so its shadow and motion never
 // meet the window's edge. Rust drives every state:
 // - `thumb-shown` { fromX, fromY }: enter, sliding out from the cursor
@@ -189,7 +191,7 @@ const useStyles = createUseStyles({
         },
     }),
     // The mark fills the disc: one 32px box over it, both letters placed by
-    // their ink (measured from the fonts), centred and the same weight.
+    // their ink (measured from the fonts), the whole centred.
     'glyph': {
         'position': 'absolute',
         'inset': 0,
@@ -205,6 +207,18 @@ const useStyles = createUseStyles({
         '& text': {
             transition: `fill ${FLUENT_NORMAL} ${FLUENT_EASE}`,
         },
+        '& path': {
+            transition: `stroke ${FLUENT_NORMAL} ${FLUENT_EASE}`,
+        },
+    },
+    // The arrows: a quarter circle each way round the centre, lighter than
+    // the letters so the letters lead.
+    'arrows': {
+        fill: 'none',
+        stroke: 'var(--orb-arrow)',
+        strokeWidth: 1.25,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
     },
     'latin': {
         fill: 'var(--orb-ink)',
@@ -224,6 +238,10 @@ const useStyles = createUseStyles({
     'glyphHot': {
         '& text': {
             fill: 'var(--nt-on-accent)',
+        },
+        '& path': {
+            stroke: 'var(--nt-on-accent)',
+            strokeOpacity: 0.8,
         },
     },
 })
@@ -304,6 +322,7 @@ export function ThumbWindow() {
         ...accentVariables(accent, isDark),
         // The A's ink: WinUI's primary text colour, a little softer.
         '--orb-ink': isDark ? 'rgba(255, 255, 255, 0.82)' : '#4d4d4d',
+        '--orb-arrow': isDark ? 'rgba(255, 255, 255, 0.5)' : '#8a8a8a',
     } as CSSProperties
 
     return (
@@ -320,13 +339,18 @@ export function ThumbWindow() {
                         viewBox={`0 0 ${DISC} ${DISC}`}
                         aria-hidden='true'
                     >
-                        {/* Ink boxes: A 4.0-14.7 x 10.2-21.8, 文 15.5-28.1 x 9.7-22.3 */}
-                        <text className={styles.latin} x='3.77' y='21.8' fontSize='16.57'>
+                        {/* Ink boxes: A 5.4-14.5 x 16.6-26.4, 文 16.2-26.6 x 5.0-15.4 */}
+                        <text className={styles.latin} x='5.29' y='26.4' fontSize='14'>
                             A
                         </text>
-                        <text className={styles.han} x='15.3' y='20.55' fontSize='13.02'>
+                        <text className={styles.han} x='16.03' y='13.96' fontSize='10.75'>
                             文
                         </text>
+                        {/* Radius 8.6 round the centre: 184° to 254° towards 文, 4° to 74° towards A */}
+                        <path
+                            className={styles.arrows}
+                            d='M7.42 15.4A8.6 8.6 0 0 1 13.63 7.73M12.46 9.84L13.63 7.73L11.53 6.57M24.58 16.6A8.6 8.6 0 0 1 18.37 24.27M19.54 22.16L18.37 24.27L20.47 25.43'
+                        />
                     </svg>
                 </div>
             </div>
