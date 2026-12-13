@@ -12,6 +12,7 @@ import { parseResultParagraphs, type ResultLine } from './inlineResultFormat'
 import { classifyInlineError } from './inlineErrors'
 import { fitPopupHeight, isScrolledToBottom } from './inlineFit'
 import { formatCharCount } from './inlineLongText'
+import { accentVariables, DEFAULT_ACCENT_PALETTE, type AccentPalette } from '../systemAccent'
 
 export interface MinimalModeItem {
     mode: string
@@ -162,7 +163,7 @@ const useStyles = createUseStyles({
                 outline: 'none',
             },
             '& button:focus-visible': {
-                outline: `2px solid ${isDark ? 'rgba(165, 180, 252, 0.55)' : 'rgba(99, 102, 241, 0.45)'}`,
+                outline: `2px solid rgba(var(--nt-accent-rgb), ${isDark ? 0.6 : 0.5})`,
                 outlineOffset: '1px',
             },
         }
@@ -185,7 +186,8 @@ const useStyles = createUseStyles({
         left: 0,
         right: 0,
         height: '2px',
-        background: 'linear-gradient(90deg, rgba(99,102,241,0), #6366f1, #a855f7, #06b6d4, rgba(99,102,241,0))',
+        background:
+            'linear-gradient(90deg, rgba(var(--nt-accent-rgb), 0), var(--nt-accent), var(--nt-accent-alt), var(--nt-accent-alt2), rgba(var(--nt-accent-rgb), 0))',
         backgroundSize: '200% 100%',
         animation: '$auroraSlide 1.5s linear infinite',
         transition: 'opacity 320ms ease',
@@ -198,7 +200,8 @@ const useStyles = createUseStyles({
         left: 0,
         right: 0,
         height: '2px',
-        background: 'linear-gradient(90deg, rgba(99,102,241,0), #6366f1, #a855f7, #06b6d4, rgba(99,102,241,0))',
+        background:
+            'linear-gradient(90deg, rgba(var(--nt-accent-rgb), 0), var(--nt-accent), var(--nt-accent-alt), var(--nt-accent-alt2), rgba(var(--nt-accent-rgb), 0))',
         backgroundSize: '200% 100%',
         animation: '$auroraOnce 900ms cubic-bezier(0.4, 0, 0.2, 1) forwards',
         pointerEvents: 'none',
@@ -273,7 +276,7 @@ const useStyles = createUseStyles({
         },
     }),
     'modeTabActive': (props: IThemedStyleProps) => ({
-        color: `${props.themeType === 'dark' ? '#ffffff' : '#1e1b4b'} !important`,
+        color: `${props.themeType === 'dark' ? '#ffffff' : 'var(--nt-accent-text)'} !important`,
         fontWeight: 600,
     }),
     'modeWrap': {
@@ -335,9 +338,8 @@ const useStyles = createUseStyles({
         }
     },
     'iconBtnActive': (props: IThemedStyleProps) => ({
-        background:
-            props.themeType === 'dark' ? 'rgba(99, 102, 241, 0.22) !important' : 'rgba(99, 102, 241, 0.11) !important',
-        color: `${props.themeType === 'dark' ? '#a5b4fc' : '#4f46e5'} !important`,
+        background: `rgba(var(--nt-accent-rgb), ${props.themeType === 'dark' ? 0.18 : 0.1}) !important`,
+        color: 'var(--nt-accent) !important',
     }),
     'pinIcon': {
         transition: 'transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1)',
@@ -380,9 +382,7 @@ const useStyles = createUseStyles({
         minWidth: 0,
     },
     'thinkPanel': (props: IThemedStyleProps) => ({
-        borderLeft: `2px solid ${
-            props.themeType === 'dark' ? 'rgba(129, 140, 248, 0.35)' : 'rgba(99, 102, 241, 0.28)'
-        }`,
+        borderLeft: `2px solid rgba(var(--nt-accent-rgb), ${props.themeType === 'dark' ? 0.35 : 0.28})`,
         borderRadius: '0 8px 8px 0',
     }),
     'thinkChip': (props: IThemedStyleProps) => {
@@ -411,9 +411,9 @@ const useStyles = createUseStyles({
             },
         }
     },
-    'thinkChipActive': (props: IThemedStyleProps) => ({
-        color: `${props.themeType === 'dark' ? 'rgba(165, 180, 252, 0.9)' : 'rgba(79, 70, 229, 0.85)'} !important`,
-    }),
+    'thinkChipActive': {
+        color: 'rgba(var(--nt-accent-rgb), 0.9) !important',
+    },
     // The language pair: plain text like the thinking chip - source, a
     // hairline arrow, the target a shade stronger - with a soft wash on
     // hover and an accent one while its menu is open.
@@ -465,9 +465,9 @@ const useStyles = createUseStyles({
     },
     'langBadgeOpen': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
-        const accent = isDark ? '#a5b4fc' : '#4f46e5'
+        const accent = 'var(--nt-accent)'
         return {
-            'background': `${isDark ? 'rgba(99, 102, 241, 0.2)' : 'rgba(99, 102, 241, 0.09)'} !important`,
+            'background': `rgba(var(--nt-accent-rgb), ${isDark ? 0.16 : 0.09}) !important`,
             'color': `${accent} !important`,
             '& [data-lang-to]': {
                 color: accent,
@@ -523,10 +523,8 @@ const useStyles = createUseStyles({
     },
     'langOptionActive': (props: IThemedStyleProps) => ({
         fontWeight: 600,
-        color: `${props.themeType === 'dark' ? '#a5b4fc' : '#4f46e5'} !important`,
-        background: `${
-            props.themeType === 'dark' ? 'rgba(99, 102, 241, 0.18)' : 'rgba(99, 102, 241, 0.09)'
-        } !important`,
+        color: 'var(--nt-accent) !important',
+        background: `rgba(var(--nt-accent-rgb), ${props.themeType === 'dark' ? 0.15 : 0.09}) !important`,
     }),
     'resultArea': (props: IThemedStyleProps) => ({
         'padding': '14px 16px 10px',
@@ -565,9 +563,7 @@ const useStyles = createUseStyles({
         '& blockquote': {
             margin: '0.5em 0',
             padding: '4px 10px',
-            borderLeft: `2.5px solid ${
-                props.themeType === 'dark' ? 'rgba(129, 140, 248, 0.55)' : 'rgba(79, 70, 229, 0.45)'
-            }`,
+            borderLeft: `2.5px solid rgba(var(--nt-accent-rgb), ${props.themeType === 'dark' ? 0.55 : 0.45})`,
             background: props.themeType === 'dark' ? 'rgba(255,255,255,0.03)' : 'rgba(15,23,42,0.025)',
             borderRadius: '0 6px 6px 0',
         },
@@ -674,8 +670,8 @@ const useStyles = createUseStyles({
         fontWeight: 600,
         lineHeight: '18px',
         fontStyle: 'italic',
-        color: props.themeType === 'dark' ? 'rgba(165, 180, 252, 0.92)' : 'rgba(79, 70, 229, 0.9)',
-        background: props.themeType === 'dark' ? 'rgba(129, 140, 248, 0.13)' : 'rgba(99, 102, 241, 0.08)',
+        color: 'rgba(var(--nt-accent-rgb), 0.92)',
+        background: `rgba(var(--nt-accent-rgb), ${props.themeType === 'dark' ? 0.13 : 0.08})`,
     }),
     'wordLabel': (props: IThemedStyleProps) => ({
         marginTop: '8px',
@@ -697,7 +693,7 @@ const useStyles = createUseStyles({
             borderRadius: '6px',
             background: isDark
                 ? 'linear-gradient(90deg, rgba(255,255,255,0.05) 25%, rgba(255,255,255,0.13) 50%, rgba(255,255,255,0.05) 75%)'
-                : 'linear-gradient(90deg, rgba(15,23,42,0.05) 25%, rgba(99,102,241,0.10) 50%, rgba(15,23,42,0.05) 75%)',
+                : 'linear-gradient(90deg, rgba(15,23,42,0.05) 25%, rgba(var(--nt-accent-rgb), 0.1) 50%, rgba(15,23,42,0.05) 75%)',
             backgroundSize: '240% 100%',
             animation: '$shimmerSweep 1.35s ease-in-out infinite',
         }
@@ -709,8 +705,8 @@ const useStyles = createUseStyles({
         marginLeft: '4px',
         verticalAlign: '-0.16em',
         borderRadius: '2px',
-        background: 'linear-gradient(180deg, #6366f1 0%, #06b6d4 100%)',
-        boxShadow: '0 0 8px rgba(99, 102, 241, 0.55)',
+        background: 'linear-gradient(180deg, var(--nt-accent) 0%, var(--nt-accent-alt) 100%)',
+        boxShadow: '0 0 8px rgba(var(--nt-accent-rgb), 0.55)',
         animation: '$caretGlow 720ms ease-in-out infinite',
     },
     'errorBox': (props: IThemedStyleProps) => {
@@ -737,9 +733,9 @@ const useStyles = createUseStyles({
             gap: '10px',
             padding: '10px 12px',
             borderRadius: '11px',
-            background: isDark ? 'rgba(129, 140, 248, 0.10)' : 'rgba(238, 242, 255, 0.85)',
-            border: `1px solid ${isDark ? 'rgba(129, 140, 248, 0.24)' : 'rgba(99, 102, 241, 0.16)'}`,
-            color: isDark ? 'rgba(224, 231, 255, 0.92)' : 'rgba(49, 46, 129, 0.9)',
+            background: `rgba(var(--nt-accent-rgb), ${isDark ? 0.1 : 0.06})`,
+            border: `1px solid rgba(var(--nt-accent-rgb), ${isDark ? 0.24 : 0.16})`,
+            color: isDark ? 'color-mix(in srgb, var(--nt-accent-text) 28%, #ffffff)' : 'var(--nt-accent-text)',
             fontSize: '12.5px',
             lineHeight: 1.55,
             animation: '$textFadeIn 200ms cubic-bezier(0.16, 1, 0.3, 1)',
@@ -748,9 +744,9 @@ const useStyles = createUseStyles({
     'noticeBtn': (props: IThemedStyleProps) => {
         const isDark = props.themeType === 'dark'
         return {
-            'border': `1px solid ${isDark ? 'rgba(129, 140, 248, 0.32)' : 'rgba(99, 102, 241, 0.22)'}`,
-            'background': isDark ? 'rgba(129, 140, 248, 0.14)' : '#ffffff',
-            'color': isDark ? '#e0e7ff' : '#4338ca',
+            'border': `1px solid rgba(var(--nt-accent-rgb), ${isDark ? 0.32 : 0.22})`,
+            'background': isDark ? 'rgba(var(--nt-accent-rgb), 0.14)' : '#ffffff',
+            'color': isDark ? 'color-mix(in srgb, var(--nt-accent-text) 28%, #ffffff)' : 'var(--nt-accent-text)',
             'fontFamily': 'inherit',
             'fontSize': '11.5px',
             'fontWeight': 500,
@@ -759,18 +755,19 @@ const useStyles = createUseStyles({
             'cursor': 'pointer',
             'transition': 'transform 140ms ease, background 150ms ease',
             '&:hover': {
-                background: isDark ? 'rgba(129, 140, 248, 0.24)' : '#eef2ff',
+                background: `rgba(var(--nt-accent-rgb), ${isDark ? 0.24 : 0.08})`,
             },
             '&:active': {
                 transform: 'scale(0.95)',
             },
         }
     },
-    'noticePrimary': (props: IThemedStyleProps) => ({
-        background: `${props.themeType === 'dark' ? 'rgba(99, 102, 241, 0.42)' : '#4f46e5'} !important`,
-        borderColor: `${props.themeType === 'dark' ? 'rgba(129, 140, 248, 0.5)' : '#4f46e5'} !important`,
-        color: '#ffffff !important',
-    }),
+    'noticePrimary': {
+        // A WinUI accent button.
+        background: 'var(--nt-accent) !important',
+        borderColor: 'var(--nt-accent) !important',
+        color: 'var(--nt-on-accent) !important',
+    },
     'errorTitle': {
         fontSize: '13px',
         fontWeight: 600,
@@ -839,7 +836,7 @@ const useStyles = createUseStyles({
         }
     },
     // One row under the result: modes, the source, the language pair, the
-    // thinking time and the actions. Its empty space moves the window.
+    // thinking time and the actions. All of it but the buttons moves the window.
     'dock': {
         position: 'relative',
         display: 'flex',
@@ -888,7 +885,7 @@ const useStyles = createUseStyles({
         return {
             'width': '26px !important',
             'background': `${isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(15, 23, 42, 0.045)'} !important`,
-            'color': `${isDark ? '#c7d2fe' : '#4f46e5'} !important`,
+            'color': 'var(--nt-accent) !important',
             '&:hover': {
                 background: `${isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(15, 23, 42, 0.08)'} !important`,
             },
@@ -1314,6 +1311,37 @@ const MAX_HEIGHT = 560
 // Physical pixels of slack when checking whether the popup still sits where it was put.
 const ANCHOR_SLACK = 3
 
+/** What never moves the window: controls, and anything marked not to. */
+const DRAG_EXCLUDED =
+    'button, a, input, textarea, select, [contenteditable="true"], [role="button"], [role="menu"], [role="menuitem"], [data-no-drag]'
+
+/** Whether (x, y) is on a glyph of some text (with a little slack), not beside it. */
+function isOverText(x: number, y: number) {
+    const range = document.caretRangeFromPoint?.(x, y)
+    const node = range?.startContainer
+    if (!range || !node || node.nodeType !== Node.TEXT_NODE) return false
+    const length = (node as Text).length
+    const glyph = document.createRange()
+    for (const start of [range.startOffset - 1, range.startOffset]) {
+        if (start < 0 || start + 1 > length) continue
+        glyph.setStart(node, start)
+        glyph.setEnd(node, start + 1)
+        for (const box of Array.from(glyph.getClientRects())) {
+            if (x >= box.left - 3 && x <= box.right + 3 && y >= box.top - 3 && y <= box.bottom + 3) return true
+        }
+    }
+    return false
+}
+
+/** Whether (x, y) is on `element`'s own scrollbar. */
+function isOnScrollbar(element: HTMLElement, x: number, y: number) {
+    const box = element.getBoundingClientRect()
+    return (
+        (element.scrollHeight > element.clientHeight && x > box.left + element.clientLeft + element.clientWidth) ||
+        (element.scrollWidth > element.clientWidth && y > box.top + element.clientTop + element.clientHeight)
+    )
+}
+
 function clamp(value: number, min: number, max: number) {
     return Math.min(max, Math.max(min, value))
 }
@@ -1344,6 +1372,8 @@ export interface InlineLookupProps {
     /** Bumped when a pinned popup takes a new selection in place. */
     refreshTick?: number
     placement?: InlinePlacement | null
+    /** The Windows accent palette; the popup's accent follows it. */
+    accent?: AccentPalette
     /** The selection came from a control that accepts input: offer "替换". */
     sourceEditable?: boolean
     /** Seconds until the automatic retry after a rate limit. */
@@ -1384,6 +1414,7 @@ export function InlineLookup({
     enterTick = 0,
     refreshTick = 0,
     placement = null,
+    accent = DEFAULT_ACCENT_PALETTE,
     sourceEditable = false,
     autoRetryLeft,
     longTextChars,
@@ -1928,17 +1959,28 @@ export function InlineLookup({
         if (el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight
     }, [translatedText, reasoning, isLoading])
 
-    // The dock's empty space moves the window only after the pointer
-    // travels 3px, so a double click (expand) is never swallowed by a drag.
+    // Any empty part of the card moves the window: its margins, the gaps
+    // between rows, the space beside and between lines of text, and the
+    // whole dock but its buttons. Text stays selectable, controls stay
+    // controls. The move starts only after the pointer travels 3px, so a
+    // click (or the dock's double click, which expands) is never swallowed.
     const handleDragMouseDown = useCallback(
         (e: React.MouseEvent) => {
             if (!isDesktop || e.button !== 0) return
-            if ((e.target as HTMLElement).closest('button, [data-no-drag]')) return
+            const target = e.target as HTMLElement
+            if (target.closest(DRAG_EXCLUDED)) return
+            if (!target.closest('[data-drag-anywhere]')) {
+                if (isOnScrollbar(target, e.clientX, e.clientY) || isOverText(e.clientX, e.clientY)) return
+            }
+            // Not over text: no text selection starts here either.
+            e.preventDefault()
             const startX = e.screenX
             const startY = e.screenY
-            const cleanup = () => {
+            const cleanup = (ev?: MouseEvent) => {
                 window.removeEventListener('mousemove', onMove)
                 window.removeEventListener('mouseup', cleanup)
+                // A plain click on empty space still clears a selection.
+                if (ev?.type === 'mouseup') window.getSelection()?.removeAllRanges()
             }
             const onMove = (ev: MouseEvent) => {
                 if ((ev.buttons & 1) === 0) {
@@ -1946,7 +1988,8 @@ export function InlineLookup({
                     return
                 }
                 if (Math.hypot(ev.screenX - startX, ev.screenY - startY) < 3) return
-                cleanup()
+                window.removeEventListener('mousemove', onMove)
+                window.removeEventListener('mouseup', cleanup)
                 void import('@tauri-apps/api/webviewWindow')
                     .then(({ getCurrentWebviewWindow }) => getCurrentWebviewWindow().startDragging())
                     .catch(() => undefined)
@@ -2153,13 +2196,17 @@ export function InlineLookup({
     return (
         <div
             className={styles.viewport}
-            style={{ justifyContent: alignBottom ? 'flex-end' : 'flex-start' }}
+            style={{
+                ...accentVariables(accent, themeType === 'dark'),
+                justifyContent: alignBottom ? 'flex-end' : 'flex-start',
+            }}
             onMouseDown={handleViewportMouseDown}
         >
             <div className={styles.frame} ref={frameRef}>
                 <div
                     key={enterTick}
                     ref={cardRef}
+                    onMouseDown={handleDragMouseDown}
                     className={`${styles.card} ${reveal ? styles.cardRevealing : ''} ${
                         dissolve ? styles.cardDissolving : exiting ? styles.cardExiting : ''
                     }`}
@@ -2173,10 +2220,12 @@ export function InlineLookup({
                     {isDesktop && (
                         <>
                             <div
+                                data-no-drag=''
                                 className={`${styles.resizeHandle} ${styles.resizeE}`}
                                 onMouseDown={() => handleResize('East')}
                             />
                             <div
+                                data-no-drag=''
                                 className={`${styles.resizeHandle} ${styles.resizeW}`}
                                 onMouseDown={() => handleResize('West')}
                             />
@@ -2284,7 +2333,7 @@ export function InlineLookup({
                         data-reveal=''
                         ref={dockRef}
                         className={styles.dock}
-                        onMouseDown={handleDragMouseDown}
+                        data-drag-anywhere=''
                         onDoubleClick={handleDragDoubleClick}
                     >
                         <div className={styles.modeWrap} data-mode-rail=''>

@@ -16,6 +16,7 @@ import { LangCode } from '../../common/lang'
 import { classifyInlineError } from '../../common/components/inlineErrors'
 import { acceptSnapshot, normalizeSource, sameSource } from './inlineSnapshot'
 import { InlineResultCache } from './inlineResultCache'
+import { DEFAULT_ACCENT_PALETTE, samePalette } from '../../common/systemAccent'
 
 const engine = new Styletron({
     prefix: `${PREFIX}-styletron-`,
@@ -79,6 +80,14 @@ export function InlineLookupWindow() {
     // the card rests fully transparent, so a re-show never flashes old content.
     const [exiting, setExiting] = useState(false)
     const [enterTick, setEnterTick] = useState(0)
+    // The Windows accent, read again on every show so a change applies at once.
+    const [accent, setAccent] = useState(DEFAULT_ACCENT_PALETTE)
+    useEffect(() => {
+        commands
+            .getSystemAccent()
+            .then((next) => setAccent((current) => (samePalette(current, next) ? current : next)))
+            .catch(() => undefined)
+    }, [enterTick])
     const [refreshTick, setRefreshTick] = useState(0)
     const [placement, setPlacement] = useState<InlinePlacement | null>(null)
     const [sourceEditable, setSourceEditable] = useState(false)
@@ -595,6 +604,7 @@ export function InlineLookupWindow() {
                             enterTick={enterTick}
                             refreshTick={refreshTick}
                             placement={placement}
+                            accent={accent}
                             sourceEditable={sourceEditable}
                             autoRetryLeft={autoRetryLeft}
                             longTextChars={longTextChars}

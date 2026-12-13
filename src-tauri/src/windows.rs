@@ -1482,13 +1482,18 @@ pub fn set_inline_lookup_pinned(pinned: bool) {
     INLINE_PINNED.store(pinned, Ordering::Release);
 }
 
-/// The Windows accent colour the way Windows 11's own controls use it
-/// (WinUI's AccentFillColorDefault): its Dark 1 shade on light surfaces and
-/// its Light 2 shade on dark ones, as `#rrggbb`.
+/// The Windows accent palette (WinRT `UISettings`): the accent and its three
+/// lighter and three darker shades, each as `#rrggbb`. The front end picks
+/// shades the way WinUI does (`src/common/systemAccent.ts`).
 #[derive(Clone, Debug, serde::Serialize, specta::Type)]
 pub struct SystemAccent {
-    pub light: String,
-    pub dark: String,
+    pub light3: String,
+    pub light2: String,
+    pub light1: String,
+    pub base: String,
+    pub dark1: String,
+    pub dark2: String,
+    pub dark3: String,
 }
 
 #[tauri::command]
@@ -1504,8 +1509,13 @@ pub fn get_system_accent() -> SystemAccent {
                 Ok(format!("#{:02x}{:02x}{:02x}", color.R, color.G, color.B))
             };
             Ok(SystemAccent {
-                light: hex(UIColorType::AccentDark1)?,
-                dark: hex(UIColorType::AccentLight2)?,
+                light3: hex(UIColorType::AccentLight3)?,
+                light2: hex(UIColorType::AccentLight2)?,
+                light1: hex(UIColorType::AccentLight1)?,
+                base: hex(UIColorType::Accent)?,
+                dark1: hex(UIColorType::AccentDark1)?,
+                dark2: hex(UIColorType::AccentDark2)?,
+                dark3: hex(UIColorType::AccentDark3)?,
             })
         };
         if let Ok(accent) = read() {
@@ -1514,8 +1524,13 @@ pub fn get_system_accent() -> SystemAccent {
     }
     // Windows 11's default blue.
     SystemAccent {
-        light: "#0067c0".into(),
-        dark: "#4cc2ff".into(),
+        light3: "#99ebff".into(),
+        light2: "#4cc2ff".into(),
+        light1: "#0091f8".into(),
+        base: "#0078d4".into(),
+        dark1: "#0067c0".into(),
+        dark2: "#003e92".into(),
+        dark3: "#001a68".into(),
     }
 }
 

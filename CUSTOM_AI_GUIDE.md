@@ -75,7 +75,7 @@
      - **模式收纳成图标**：`ModeIcon` 显示当前模式（翻译 文A / 润色 笔 / 总结 列表 / 解释 灯泡）。点击后 `.modeRail` 从图标向右展开（`railOpen`：`clip-path: inset()` 从 26px 宽展到全宽，260ms `cubic-bezier(0.16, 1, 0.3, 1)`），盖在这一行上，内含带图标的四个模式与弹性滑块 `modeIndicator`。选了别的模式后滑块先滑过去，320ms 后折回（`railClose` 150ms）；点别处或 `Esc` 立即折回。状态 `railState: 'closed' | 'open' | 'closing'`。`Alt+1~4` 不用展开也能切换。
      - **自适应**：`ResizeObserver` 量 dock 宽度——小于 `COMPACT_DOCK_WIDTH`（420）时思考芯片只显示「✦ 1.4s」（完整文字在 tooltip），语种徽章只显示目标语言「简中 ▾」。操作图标 24px 宽。
      - **关闭按钮默认不显示**（点浮窗外任意处即关闭）。设置「浮窗显示关闭按钮」（`inlineShowCloseButton`，默认 false）打开后、或窗口被固定时，右上角浮出关闭钮（`.cornerActions`，卡片色底）；此时结果区开头有右浮动占位 `.cornerSpacer`（22×18）让第一行绕开它，引用块、代码块、表格用 `display: flow-root` 不与占位重叠。浏览器扩展（非桌面）始终显示关闭钮。
-     - dock 的空白处是拖动区（按钮、`data-no-drag` 的朗读按钮与模式条除外）：`handleDragMouseDown` 移动超过 3px 才 `startDragging()`，`handleDragDoubleClick` 双击展开完整界面。
+     - **卡片上任何空白处都能拖动浮窗**（`handleDragMouseDown` 挂在卡片上）：四周留白、行与行之间、文字旁边和行间的空白，以及 dock 除按钮外的整行（`data-drag-anywhere`）。按在文字上仍是选字：`isOverText` 用 `document.caretRangeFromPoint` 找到光标处的字符，再看指针是否落在那个字的矩形内（放宽 3px）；按在滚动条上（`isOnScrollbar`）、按钮/链接/输入框/菜单或 `data-no-drag`（左右缩放边、朗读按钮、模式条）上都不拖。判定为空白时 `preventDefault()`，免得同时开始选字；移动超过 3px 才 `startDragging()`，没拖动就松开时清掉已有选区（和点空白处的老习惯一致）。双击 dock 空白处仍展开完整界面（`handleDragDoubleClick`）。拖走后 fit 发现窗口不在锚点上，会清掉 `anchorRef`，此后长高只往下长、不再被拉回选区旁。
      - **原文收纳成按钮**（段落图标，展开时高亮）：点击后在 dock **上方**展开 `.metaPanel`（全文 + 原文朗读）；思考芯片（`ThinkingChip`）点击后同样展开 `.thinkPanel`（推理文本）。两者都包在 `Fold` 组件里：Web Animation 把高度从 0 展到内容高度，同时淡入并上移 4px（280ms `cubic-bezier(0.16, 1, 0.3, 1)`）；收起时反向（200ms `cubic-bezier(0.4, 0, 0.6, 1)`，`fill: forwards`），播完才卸载。窗口高度跟着 `ResizeObserver` 平滑贴合。减少动态效果时直接出现 / 消失。推理内容**默认不展开**（`reasoningOpen` 默认 false），窗口不会随思考过程忽长忽短。词典模式（`isWordMode`）不显示原文按钮。
      - **语种徽章**没有底框：源语言与箭头（细线 svg）偏淡，目标语言加粗加深，像思考芯片一样是一段文字；悬停时浮出一层极淡的底色，菜单打开时换成淡靛蓝底、文字与 ▾ 变靛蓝，▾ 以回弹曲线 `cubic-bezier(0.34, 1.56, 0.64, 1)` 翻转朝上（选择器用 `data-lang-to` / `data-lang-caret`，不用 JSS 的 `$ref`）。
      - 语言菜单从徽章正上方弹出（`menuUp`，5 列两行），`useLayoutEffect` 按徽章中心定位并钳在卡片内。
@@ -115,12 +115,12 @@
      - 替换：**先**发 `commands.replaceSourceText(text)` **再**走关闭动画——隐藏后的 WebView 可能被挂起，晚发的 IPC 不会执行。
 
 3. **[src/tauri/windows/ThumbWindow.tsx](src/tauri/windows/ThumbWindow.tsx)**（取词光球，光球重设计后）
-   - 72×72 逻辑像素透明窗口正中一个 32px 圆盘，**按 Windows 11 原生控件来画**：图标直接用系统字体 Segoe Fluent Icons 的 `U+E8C1`「Characters」（A字，Win10 的 Segoe MDL2 Assets 也有同一码位），16px，与 Win11 按钮里的图标同尺寸；颜色是系统强调色。圆盘是 Win11 弹出面的中性底色（浅色 `#fcfcfc`、深色 `#2c2c2c`）加 1px 发丝描边（`rgba(0,0,0,0.0578)` / `rgba(255,255,255,0.0837)`）和中性黑阴影（最远约圆盘下方 13px）。窗口比圆盘大一圈，阴影和动画都落在窗口内。
-   - **系统强调色**：命令 `get_system_accent` 用 WinRT `UISettings::GetColorValue` 读 `AccentDark1`（浅色主题用）与 `AccentLight2`（深色主题用），即 WinUI 的 AccentFillColorDefault；读不到时用 Win11 默认蓝 `#0067c0` / `#4cc2ff`。光球挂载时和每次 `thumb-shown` 都重读一次，用户换了强调色不用重启。颜色作为 CSS 变量 `--accent`、`--on-accent`（强调色上的字色：浅色主题白、深色主题黑，即 TextOnAccentFillColorPrimary）挂在 `stage` 上。
+   - 72×72 逻辑像素透明窗口正中一个 32px 圆盘，**按 Windows 11 原生控件来画**：图标是「A文」两个字并排，用系统自带的字体排——A 用 Segoe UI Variable Display Semibold（`font-variation-settings: "opsz" 36`，固定 Display 字形），文 用 Microsoft YaHei UI Bold；A 是中性墨色（浅色 `#4d4d4d`、深色 `rgba(255,255,255,0.82)`，CSS 变量 `--orb-ink`），文 是系统强调色。两个字放在一个覆盖圆盘的 32×32 SVG 里，用 `<text>` 的基线坐标按**字形墨迹**排好：A 墨迹 x 3.9–14.7、y 10.2–21.8，文 x 15.5–28.1、y 9.7–22.3，两字等重、整体居中、占满圆盘宽度的约四分之三。这些坐标是用 GDI+ 从字体轮廓量出来的（`GraphicsPath.AddString` 取墨迹框与 `GetCellAscent` 基线），换字体或字号要重新量。圆盘是 Win11 弹出面的中性底色（浅色 `#fcfcfc`、深色 `#2c2c2c`）加 1px 发丝描边（`rgba(0,0,0,0.0578)` / `rgba(255,255,255,0.0837)`）和中性黑阴影（最远约圆盘下方 13px）。窗口比圆盘大一圈，阴影和动画都落在窗口内。
+   - **系统强调色**：命令 `get_system_accent` 用 WinRT `UISettings::GetColorValue` 读整套强调色（`light3`/`light2`/`light1`/`base`/`dark1`/`dark2`/`dark3`），读不到时用 Win11 默认蓝。前端统一用 [src/common/systemAccent.ts](src/common/systemAccent.ts) 的 `accentVariables(palette, isDark)` 按 WinUI 的取法生成 CSS 变量：`--nt-accent`（AccentFillColorDefault：浅色主题 Dark1、深色主题 Light2）、`--nt-accent-rgb`（同色的 `r, g, b`，配 `rgba(var(--nt-accent-rgb), a)` 用）、`--nt-accent-text`（AccentTextFillColorPrimary：Dark2 / Light3）、`--nt-accent-alt` / `--nt-accent-alt2`（渐变用的相邻色阶）、`--nt-on-accent`（强调色上的字色：白 / 黑）。光球挂载时和每次 `thumb-shown` 都重读，浮窗每次显示（`enterTick` 变化）都重读，用户换了强调色不用重启。
    - 三层结构：`motion`（只负责入场/退场/绽开动画）→ `disc`（悬停/按下的变换与阴影）→ `glyph`。入场动画与悬停变换分在两层，互不覆盖（旧版 `animation: forwards` 会压住 `:hover` 的 transform）。
    - 状态全部由 Rust 事件驱动，不用 CSS `:hover`（窗口只在光标位于圆盘上时才可点击，离开后网页收不到 mouseleave，`:hover` 会卡住）：
      - `thumb-shown { fromX, fromY }`：入场——从光标方向（±7px）滑出并以弹簧曲线放大（380ms），图标延迟 90ms 缩放淡入，随后一圈强调色光环扩散一次（720ms）。**不再有无限循环动画**。
-     - `thumb-hover`（boolean）：悬停态——像 WinUI 强调色按钮：伪元素把纯色 `--accent` 淡入（167ms，Fluent 减速曲线 `cubic-bezier(0, 0, 0, 1)`），图标转 `--on-accent`，圆盘轻微放大到 1.04、阴影略加深（仍为中性黑）。按下 `:active` 缩到 0.94，填充降到 86% 不透明（对应 AccentFillColorTertiary）。
+     - `thumb-hover`（boolean）：悬停态——像 WinUI 强调色按钮：伪元素把纯色 `--nt-accent` 淡入（167ms，Fluent 减速曲线 `cubic-bezier(0, 0, 0, 1)`），两个字都转 `--nt-on-accent`，圆盘轻微放大到 1.04、阴影略加深（仍为中性黑）。按下 `:active` 缩到 0.94，填充降到 86% 不透明（对应 AccentFillColorTertiary）。
      - `thumb-hide`：140ms 淡出缩小到 0.72（`cubic-bezier(0.4, 0, 1, 1)`），Rust 150ms 后隐藏窗口。
      - `thumb-open`：点击后"绽开"——保持填充态，先胀到 1.16 再扩到 1.7 并淡出（260ms，`cubic-bezier(0.16, 1, 0.3, 1)`），与浮窗卡片从同一圆心展开衔接。
    - 静态样式类要压过 react-jss 的函数样式（动态样式表插在静态表之后）时须加 `!important`（如浮窗的 `cardRevealing`）。
@@ -282,7 +282,7 @@
 - **材质与层次**
   - **Light**：暖瓷白渐变 `rgba(255,255,255,0.975) → rgba(249,250,253,0.97)`，外描边 `rgba(15,23,42,0.085)`，顶部内高光 `inset 0 1px 0 rgba(255,255,255,0.95)`。
   - **Dark**：深曜石渐变 `rgba(26,27,34,0.97) → rgba(19,20,26,0.97)`，外描边 `rgba(255,255,255,0.10)`，顶部内高光 `inset 0 1px 0 rgba(255,255,255,0.08)`。
-  - **强调色**：靛蓝—紫—青流光（`#6366f1` / `#a855f7` / `#06b6d4`），成功反馈使用翠绿（`#10b981` / `#6ee7b7`）。
+  - **强调色**：**跟随 Windows 系统强调色**（见上文 `accentVariables`），浮窗与光球共用同一组 CSS 变量，不再写死任何色值。浮窗里原来的靛蓝都换成了 `--nt-accent`：选中的图标按钮与语言项是强调色字 + 9%~18% 的强调色底，词性标签、思考面板与引用的左边线、键盘焦点环、骨架屏的扫光都用 `rgba(var(--nt-accent-rgb), a)`；流光条与光标是 `--nt-accent` → `--nt-accent-alt` → `--nt-accent-alt2` 的同色系渐变（不再有紫、青）；提示框正文用 `--nt-accent-text`（深色主题再与白色 28% 混合）；主按钮是 WinUI 强调色按钮（强调色底 + `--nt-on-accent` 字）。成功反馈仍用翠绿（`#10b981` / `#6ee7b7`），错误仍用红色。
 - **圆角与间距**
   - 外层阴影缓冲 `12px`，卡片主圆角 `16px`，模式轨道 `10px`，内部胶囊/按钮 `7.5px ~ 8px`。
 - **动效曲线**
@@ -291,7 +291,7 @@
   - 弹簧交互（滑块、图钉、光球、复制变形）：`240ms~280ms cubic-bezier(0.34, 1.56, 0.64, 1)`（轻微过冲回弹）
   - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（右上角按钮、结果区、信息行、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。
   - 浮窗 → 关闭（解体）：**从展开的起点开始、沿展开的方向解体**。展开是从原点（光球圆心；没有光球时是卡片左上角 (18, 18)）向外长出一个圆，关闭则是在同一个原点开一个向外扩大的「洞」：`frame`（卡片外 12px 的阴影缓冲层）上挂 `mask-image: radial-gradient(circle at 原点, transparent var(--nt-dissolve-radius), #000 calc(var(--nt-dissolve-radius) + 56px))`，用 Web Animations 让注册过的自定义属性 `--nt-dissolve-radius`（`CSS.registerProperty`，`<length>`，否则渐变不能插值）在 440ms 内从 -56px 走到 frame 的最远角，曲线是 Fluent 的 easy ease `cubic-bezier(0.33, 0, 0.67, 1)`。56px 的软边让卡片像被「吹散」而不是被硬切。遮罩放在 frame 而不是卡片上，是因为卡片上的 mask 会按 border-box 裁掉阴影，第一帧阴影就会突然消失。同时每个 `data-reveal` 行在软边碰到它时开始淡出、模糊 2px、朝远离原点的方向漂移 4px，到洞扫过它一半时消失（`bezierTimeFor` 反解曲线算出这两个时刻），所以内容是一行行先散开，玻璃底再被扫掉。卡片挂 `cardDissolving`（透明休眠），解体期间用一个 opacity 1→1 的动画顶住。`DISSOLVE_DURATION` 440ms，窗口 `EXIT_MS` 450ms 后隐藏。浏览器不支持 `CSS.registerProperty` 或系统开启"减少动态效果"时仍用 130ms 的 CSS `cardExit`。重新显示时清理函数取消动画并移除 frame 的遮罩，再播展开。
-  - 光球：Windows 11 原生风格——32px 中性圆盘 + Segoe Fluent Icons「Characters」(A字) 图标，颜色取系统强调色（浅色主题 AccentDark1、深色主题 AccentLight2）；悬停填充纯色强调色、图标转白（深色主题转黑）。光球是唯一跟随系统强调色的部件，浮窗仍用上面的靛蓝强调色。阴影只用中性黑的柔和三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
+  - 光球：Windows 11 原生风格——32px 中性圆盘，「A文」并排（A 中性墨色、文 系统强调色，Segoe UI Variable + 微软雅黑 UI，等重、占满圆盘宽度约四分之三）；悬停填充纯色强调色、两个字都转白（深色主题转黑）。阴影只用中性黑的柔和三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
 
 ---
 

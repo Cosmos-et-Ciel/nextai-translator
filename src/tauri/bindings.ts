@@ -223,11 +223,19 @@ export type ConfigUpdatedEvent = null
 export type PinnedFromTrayEvent = { pinned: boolean }
 export type PinnedFromWindowEvent = { pinned: boolean }
 /**
- * The Windows accent colour the way Windows 11's own controls use it
- * (WinUI's AccentFillColorDefault): its Dark 1 shade on light surfaces and
- * its Light 2 shade on dark ones, as `#rrggbb`.
+ * The Windows accent palette (WinRT `UISettings`): the accent and its three
+ * lighter and three darker shades, each as `#rrggbb`. The front end picks
+ * shades the way WinUI does (`src/common/systemAccent.ts`).
  */
-export type SystemAccent = { light: string; dark: string }
+export type SystemAccent = {
+    light3: string
+    light2: string
+    light1: string
+    base: string
+    dark1: string
+    dark2: string
+    dark3: string
+}
 export type UpdateResult = { version: string; currentVersion: string; body: string | null }
 
 /** tauri-specta globals **/

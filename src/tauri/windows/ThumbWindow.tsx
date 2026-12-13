@@ -3,14 +3,15 @@ import { listen, type Event, type UnlistenFn } from '@tauri-apps/api/event'
 import { createUseStyles } from 'react-jss'
 import { useTheme } from '@/common/hooks/useTheme'
 import { IThemedStyleProps } from '@/common/types'
-import { commands, type SystemAccent } from '../bindings'
+import { commands } from '../bindings'
+import { accentVariables, DEFAULT_ACCENT_PALETTE, samePalette } from '@/common/systemAccent'
 
 // The orb, drawn the way Windows 11 draws its own controls: a small neutral
-// disc carrying the system's "Characters" glyph (A字, from Segoe Fluent
-// Icons) in the Windows accent colour, which fills with that accent on hover
-// like a WinUI accent button. It sits centred in a larger transparent window
-// so its shadow and motion never meet the window's edge. Rust drives every
-// state:
+// disc carrying "A文" in the system's own type (Segoe UI Variable and
+// Microsoft YaHei UI), the A in neutral ink and the 文 in the Windows accent
+// colour; on hover it fills with that accent like a WinUI accent button. It
+// sits centred in a larger transparent window so its shadow and motion never
+// meet the window's edge. Rust drives every state:
 // - `thumb-shown` { fromX, fromY }: enter, sliding out from the cursor
 // - `thumb-hover` boolean: the cursor is over the disc (the window only
 //   takes clicks then, so CSS :hover would stick when it stops)
@@ -24,10 +25,6 @@ const EASE_IN = 'cubic-bezier(0.4, 0, 1, 1)'
 const FLUENT_EASE = 'cubic-bezier(0, 0, 0, 1)'
 const FLUENT_NORMAL = '167ms'
 const DISC = 32
-/** "Characters" in Segoe Fluent Icons (Segoe MDL2 Assets has it too). */
-const GLYPH = '\uE8C1'
-/** Windows 11's default blue, until the system's own accent arrives. */
-const DEFAULT_ACCENT: SystemAccent = { light: '#0067c0', dark: '#4cc2ff' }
 
 type Phase = 'enter' | 'leave' | 'open'
 
@@ -135,7 +132,7 @@ const useStyles = createUseStyles({
         'position': 'absolute',
         'inset': 0,
         'borderRadius': '50%',
-        'boxShadow': '0 0 0 1.5px var(--accent)',
+        'boxShadow': '0 0 0 1.5px var(--nt-accent)',
         'opacity': 0,
         'pointerEvents': 'none',
         'animation': `$ringPing 720ms ${EASE_OUT} 200ms both`,
@@ -167,7 +164,7 @@ const useStyles = createUseStyles({
                 position: 'absolute',
                 inset: 0,
                 borderRadius: '50%',
-                background: 'var(--accent)',
+                background: 'var(--nt-accent)',
                 opacity: 0,
                 transition: `opacity ${FLUENT_NORMAL} ${FLUENT_EASE}`,
             },
@@ -191,32 +188,43 @@ const useStyles = createUseStyles({
             opacity: 1,
         },
     }),
+    // The mark fills the disc: one 32px box over it, both letters placed by
+    // their ink (measured from the fonts), centred and the same weight.
     'glyph': {
-        'position': 'relative',
+        'position': 'absolute',
+        'inset': 0,
         'zIndex': 1,
         'display': 'block',
-        'width': '16px',
-        'height': '16px',
-        'fontFamily': '"Segoe Fluent Icons", "Segoe MDL2 Assets"',
-        'fontSize': '16px',
-        'fontStyle': 'normal',
-        'fontWeight': 'normal',
-        'lineHeight': '16px',
-        'textAlign': 'center',
-        'color': 'var(--accent)',
-        'WebkitFontSmoothing': 'antialiased',
+        'overflow': 'visible',
         'pointerEvents': 'none',
-        'transition': `color ${FLUENT_NORMAL} ${FLUENT_EASE}`,
+        'textRendering': 'geometricPrecision',
         'animation': `$glyphIn 320ms ${EASE_OUT} 90ms both`,
         '@media (prefers-reduced-motion: reduce)': {
             animation: 'none',
         },
+        '& text': {
+            transition: `fill ${FLUENT_NORMAL} ${FLUENT_EASE}`,
+        },
+    },
+    'latin': {
+        fill: 'var(--orb-ink)',
+        fontFamily: '"Segoe UI Variable Display", "Segoe UI", sans-serif',
+        fontWeight: 600,
+        // The Display cut at any size, the one the ink was measured from.
+        fontVariationSettings: '"opsz" 36',
+    },
+    'han': {
+        fill: 'var(--nt-accent)',
+        fontFamily: '"Microsoft YaHei UI", "Microsoft YaHei", sans-serif',
+        fontWeight: 700,
     },
     'glyphAway': {
         animation: `$glyphAway 160ms ${EASE_IN} forwards`,
     },
     'glyphHot': {
-        color: 'var(--on-accent)',
+        '& text': {
+            fill: 'var(--nt-on-accent)',
+        },
     },
 })
 
@@ -227,15 +235,13 @@ export function ThumbWindow() {
     const [phase, setPhase] = useState<Phase>('enter')
     const [hover, setHover] = useState(false)
     const [from, setFrom] = useState({ x: 1, y: 1 })
-    const [accent, setAccent] = useState(DEFAULT_ACCENT)
+    const [accent, setAccent] = useState(DEFAULT_ACCENT_PALETTE)
 
     // Read on every show, so a new accent colour applies without a restart.
     const refreshAccent = useCallback(() => {
         commands
             .getSystemAccent()
-            .then((next) =>
-                setAccent((current) => (current.light === next.light && current.dark === next.dark ? current : next))
-            )
+            .then((next) => setAccent((current) => (samePalette(current, next) ? current : next)))
             .catch(() => undefined)
     }, [])
     useEffect(refreshAccent, [refreshAccent])
@@ -294,11 +300,10 @@ export function ThumbWindow() {
         '--from-y': `${from.y * 7}px`,
     } as CSSProperties
     const isDark = themeType === 'dark'
-    // WinUI's TextOnAccentFillColorPrimary: white on the dark accent shade,
-    // black on the light one.
     const stageStyle = {
-        '--accent': isDark ? accent.dark : accent.light,
-        '--on-accent': isDark ? '#000000' : '#ffffff',
+        ...accentVariables(accent, isDark),
+        // The A's ink: WinUI's primary text colour, a little softer.
+        '--orb-ink': isDark ? 'rgba(255, 255, 255, 0.82)' : '#4d4d4d',
     } as CSSProperties
 
     return (
@@ -306,14 +311,23 @@ export function ThumbWindow() {
             <div key={tick} className={motionClass} style={motionStyle}>
                 {phase === 'enter' && <span className={styles.ring} />}
                 <div className={`${styles.disc} ${hot ? styles.discHot : ''}`} role='button' aria-label='翻译所选文字'>
-                    <span
+                    <svg
                         className={`${styles.glyph} ${hot ? styles.glyphHot : ''} ${
                             phase !== 'enter' ? styles.glyphAway : ''
                         }`}
+                        width={DISC}
+                        height={DISC}
+                        viewBox={`0 0 ${DISC} ${DISC}`}
                         aria-hidden='true'
                     >
-                        {GLYPH}
-                    </span>
+                        {/* Ink boxes: A 4.0-14.7 x 10.2-21.8, 文 15.5-28.1 x 9.7-22.3 */}
+                        <text className={styles.latin} x='3.77' y='21.8' fontSize='16.57'>
+                            A
+                        </text>
+                        <text className={styles.han} x='15.3' y='20.55' fontSize='13.02'>
+                            文
+                        </text>
+                    </svg>
                 </div>
             </div>
         </div>
