@@ -1196,25 +1196,66 @@ const REVEAL_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)'
 const REVEAL_ROW_DELAY = 40
 const REVEAL_ROW_STEP = 40
 const REVEAL_ROW_DURATION = 300
-/** The most rows a card has: close button, result, two panels, dock. */
-const REVEAL_MAX_ROWS = 5
 /**
- * Closing is the reveal played backwards, frame for frame (the same
- * keyframes and curve, `direction: 'reverse'`): the rows leave bottom to
- * top, then the card shrinks back into the circle it grew from and fades
- * into the orb's place (the top-left corner when it had no orb). The popup
- * window waits this long before hiding (`InlineLookupWindow`'s EXIT_MS): the
- * longest timeline, with every row.
+ * Closing dissolves the card from the point it unfolded from, travelling the
+ * same way: a soft-edged hole opens at the orb (the card's top-left corner
+ * when it had no orb) and sweeps out to the farthest corner, and each row
+ * drifts a few pixels onwards, blurs and fades as the edge reaches it. The
+ * popup window waits this long before hiding (`InlineLookupWindow`'s
+ * EXIT_MS).
  */
-export const DISSOLVE_DURATION = Math.max(
-    REVEAL_DURATION,
-    REVEAL_ROW_DELAY + REVEAL_ROW_STEP * (REVEAL_MAX_ROWS - 1) + REVEAL_ROW_DURATION
-)
+export const DISSOLVE_DURATION = 440
+/** Fluent's "easy ease": the hole opens gently, crosses, and settles. */
+const DISSOLVE_CURVE = [0.33, 0, 0.67, 1] as const
+const DISSOLVE_EASING = `cubic-bezier(${DISSOLVE_CURVE.join(', ')})`
+/** How soft the hole's edge is, in CSS pixels. */
+const DISSOLVE_FEATHER = 56
+/** How far a row drifts away from the origin as it goes, in CSS pixels. */
+const DISSOLVE_DRIFT = 4
 const DISSOLVE_FALLBACK_ORIGIN = { x: 18, y: 18, fromBottom: false }
+/** The hole's radius, registered so the mask's gradient can animate. */
+const DISSOLVE_RADIUS = '--nt-dissolve-radius'
+
+let dissolveRadiusRegistered: boolean | undefined
+/** Registers DISSOLVE_RADIUS once; false where the CSS Properties and Values API is missing. */
+function canDissolve() {
+    if (dissolveRadiusRegistered === undefined) {
+        try {
+            CSS.registerProperty({ name: DISSOLVE_RADIUS, syntax: '<length>', inherits: false, initialValue: '0px' })
+            dissolveRadiusRegistered = true
+        } catch (error) {
+            // Registered already (a hot reload) is fine; no API is not.
+            dissolveRadiusRegistered = error instanceof DOMException && error.name === 'InvalidModificationError'
+        }
+    }
+    return dissolveRadiusRegistered
+}
+
+/** When (0 to 1) the timing curve `cubic-bezier(x1, y1, x2, y2)` reaches `progress`. */
+function bezierTimeFor([x1, y1, x2, y2]: readonly [number, number, number, number], progress: number) {
+    const at = (p1: number, p2: number, t: number) => 3 * p1 * t * (1 - t) ** 2 + 3 * p2 * t * t * (1 - t) + t ** 3
+    let low = 0
+    let high = 1
+    for (let i = 0; i < 24; i++) {
+        const mid = (low + high) / 2
+        if (at(y1, y2, mid) < progress) low = mid
+        else high = mid
+    }
+    return at(x1, x2, (low + high) / 2)
+}
+
+type Box = { left: number; top: number; right: number; bottom: number }
+
+/** The distances from (x, y) to the nearest and the farthest point of `box`. */
+function boxDistances(box: Box, x: number, y: number) {
+    const near = Math.hypot(Math.max(box.left - x, 0, x - box.right), Math.max(box.top - y, 0, y - box.bottom))
+    const far = Math.hypot(Math.max(x - box.left, box.right - x), Math.max(y - box.top, box.bottom - y))
+    return { near, far }
+}
 
 type RevealPoint = { x: number; y: number; fromBottom: boolean }
 
-/** The reveal's keyframes for `card` unfolding from `origin`, shared by the close. */
+/** The reveal's keyframes for `card` unfolding from `origin`. */
 function revealKeyframes(card: HTMLElement, origin: RevealPoint) {
     const width = card.offsetWidth
     const height = card.offsetHeight
@@ -1693,45 +1734,85 @@ export function InlineLookup({
         return () => animations.forEach((animation) => animation.cancel())
     }, [enterTick, reveal])
 
-    // Closing plays the reveal backwards, back into where it unfolded from.
+    // Closing dissolves the card from where it unfolded, the same way it
+    // grew. The mask sits on the frame, so the card's shadow goes with it.
     const revealRef = useRef(reveal)
     revealRef.current = reveal
     const enterTickRef = useRef(enterTick)
     enterTickRef.current = enterTick
-    const dissolve = exiting && !prefersReducedMotion()
+    const dissolve = exiting && !prefersReducedMotion() && canDissolve()
     useLayoutEffect(() => {
         const card = cardRef.current
-        if (!exiting || !card || enterTickRef.current === 0 || typeof card.animate !== 'function') return
-        if (prefersReducedMotion()) return
-        const frames = revealKeyframes(card, revealRef.current ?? DISSOLVE_FALLBACK_ORIGIN)
-        card.style.transformOrigin = frames.at
-        const rows = Array.from(card.querySelectorAll<HTMLElement>(':scope > [data-reveal]'))
-        // The entrance's timeline, mirrored: what ended last starts first.
-        const span = Math.max(
-            REVEAL_DURATION,
-            REVEAL_ROW_DELAY + REVEAL_ROW_STEP * (rows.length - 1) + REVEAL_ROW_DURATION
-        )
+        const frame = frameRef.current
+        if (!exiting || !card || !frame || enterTickRef.current === 0 || typeof card.animate !== 'function') return
+        if (prefersReducedMotion() || !canDissolve()) return
+        const origin = revealRef.current ?? DISSOLVE_FALLBACK_ORIGIN
+        const frameBox = frame.getBoundingClientRect()
+        const cardBox = card.getBoundingClientRect()
+        const inFrame = (box: DOMRect): Box => ({
+            left: box.left - frameBox.left,
+            top: box.top - frameBox.top,
+            right: box.right - frameBox.left,
+            bottom: box.bottom - frameBox.top,
+        })
+        const card0 = inFrame(cardBox)
+        const ox = card0.left + origin.x
+        const oy = origin.fromBottom ? card0.bottom + origin.y : card0.top + origin.y
+        const end = boxDistances({ left: 0, top: 0, right: frameBox.width, bottom: frameBox.height }, ox, oy).far
+        // The hole's radius runs from -FEATHER (nothing hidden yet) to the
+        // farthest corner (everything gone); this is when it reaches `radius`.
+        const timeAt = (radius: number) =>
+            DISSOLVE_DURATION *
+            bezierTimeFor(
+                DISSOLVE_CURVE,
+                Math.min(1, Math.max(0, (radius + DISSOLVE_FEATHER) / (end + DISSOLVE_FEATHER)))
+            )
+        const mask = `radial-gradient(circle at ${ox}px ${oy}px, transparent var(${DISSOLVE_RADIUS}), #000 calc(var(${DISSOLVE_RADIUS}) + ${DISSOLVE_FEATHER}px))`
+        frame.style.setProperty('mask-image', mask)
+        frame.style.setProperty('-webkit-mask-image', mask)
         const animations = [
-            card.animate(frames.card, {
-                duration: REVEAL_DURATION,
-                delay: span - REVEAL_DURATION,
-                easing: REVEAL_EASING,
-                direction: 'reverse',
-                fill: 'both',
-            }),
+            frame.animate(
+                { [DISSOLVE_RADIUS]: [`${-DISSOLVE_FEATHER}px`, `${end}px`] },
+                { duration: DISSOLVE_DURATION, easing: DISSOLVE_EASING, fill: 'forwards' }
+            ),
+            // `cardDissolving` hides the card for good once the hole has passed.
+            card.animate({ opacity: [1, 1] }, { duration: DISSOLVE_DURATION }),
         ]
-        rows.forEach((row, index) => {
+        card.querySelectorAll<HTMLElement>(':scope > [data-reveal]').forEach((row) => {
+            const box = inFrame(row.getBoundingClientRect())
+            const { near, far } = boxDistances(box, ox, oy)
+            // From when the soft edge touches the row to when the hole is halfway across it.
+            const start = timeAt(near - DISSOLVE_FEATHER)
+            const finish = timeAt((near + far) / 2)
+            const dx = (box.left + box.right) / 2 - ox
+            const dy = (box.top + box.bottom) / 2 - oy
+            const length = Math.hypot(dx, dy) || 1
             animations.push(
-                row.animate(frames.row, {
-                    duration: REVEAL_ROW_DURATION,
-                    delay: span - (REVEAL_ROW_DELAY + index * REVEAL_ROW_STEP + REVEAL_ROW_DURATION),
-                    easing: REVEAL_EASING,
-                    direction: 'reverse',
-                    fill: 'both',
-                })
+                row.animate(
+                    [
+                        { opacity: 1, transform: 'translate(0, 0)', filter: 'blur(0)' },
+                        {
+                            opacity: 0,
+                            transform: `translate(${(dx / length) * DISSOLVE_DRIFT}px, ${
+                                (dy / length) * DISSOLVE_DRIFT
+                            }px)`,
+                            filter: 'blur(2px)',
+                        },
+                    ],
+                    {
+                        duration: Math.max(140, finish - start),
+                        delay: start,
+                        easing: 'cubic-bezier(0.4, 0, 1, 1)',
+                        fill: 'both',
+                    }
+                )
             )
         })
-        return () => animations.forEach((animation) => animation.cancel())
+        return () => {
+            animations.forEach((animation) => animation.cancel())
+            frame.style.removeProperty('mask-image')
+            frame.style.removeProperty('-webkit-mask-image')
+        }
     }, [exiting])
 
     const handleResize = useCallback(

@@ -1482,6 +1482,43 @@ pub fn set_inline_lookup_pinned(pinned: bool) {
     INLINE_PINNED.store(pinned, Ordering::Release);
 }
 
+/// The Windows accent colour the way Windows 11's own controls use it
+/// (WinUI's AccentFillColorDefault): its Dark 1 shade on light surfaces and
+/// its Light 2 shade on dark ones, as `#rrggbb`.
+#[derive(Clone, Debug, serde::Serialize, specta::Type)]
+pub struct SystemAccent {
+    pub light: String,
+    pub dark: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_system_accent() -> SystemAccent {
+    #[cfg(windows)]
+    {
+        use windows::UI::ViewManagement::{UIColorType, UISettings};
+        let read = || -> windows::core::Result<SystemAccent> {
+            let settings = UISettings::new()?;
+            let hex = |kind: UIColorType| -> windows::core::Result<String> {
+                let color = settings.GetColorValue(kind)?;
+                Ok(format!("#{:02x}{:02x}{:02x}", color.R, color.G, color.B))
+            };
+            Ok(SystemAccent {
+                light: hex(UIColorType::AccentDark1)?,
+                dark: hex(UIColorType::AccentLight2)?,
+            })
+        };
+        if let Ok(accent) = read() {
+            return accent;
+        }
+    }
+    // Windows 11's default blue.
+    SystemAccent {
+        light: "#0067c0".into(),
+        dark: "#4cc2ff".into(),
+    }
+}
+
 pub fn set_source_editable(editable: bool) {
     SOURCE_EDITABLE.store(editable, Ordering::Release);
 }

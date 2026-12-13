@@ -42,7 +42,7 @@ use crate::lang::detect_lang;
 use crate::ocr::{cut_image, finish_ocr, screenshot, start_ocr};
 use crate::tts::synthesize_local_tts;
 use crate::windows::{
-    dismiss_inline_lookup_window, expand_inline_lookup, get_inline_lookup_shown,
+    dismiss_inline_lookup_window, expand_inline_lookup, get_inline_lookup_shown, get_system_accent,
     get_translator_window_always_on_top,
     get_writing_indicator_pending_lang, hide_inline_lookup_window, hide_quick_translator_window,
     hide_translator_window, hide_writing_indicator, recover_webview_visibility,
@@ -231,6 +231,7 @@ fn main() {
             cut_image,
             synthesize_local_tts,
             recover_webview_visibility,
+            get_system_accent,
         ])
         .events(tauri_specta::collect_events![
             CheckUpdateEvent,

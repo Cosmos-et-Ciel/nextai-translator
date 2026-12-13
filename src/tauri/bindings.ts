@@ -179,6 +179,9 @@ export const commands = {
     async recoverWebviewVisibility(): Promise<void> {
         await TAURI_INVOKE('recover_webview_visibility')
     },
+    async getSystemAccent(): Promise<SystemAccent> {
+        return await TAURI_INVOKE('get_system_accent')
+    },
 }
 
 /** user-defined events **/
@@ -219,6 +222,12 @@ export type CheckUpdateResultEvent = UpdateResult
 export type ConfigUpdatedEvent = null
 export type PinnedFromTrayEvent = { pinned: boolean }
 export type PinnedFromWindowEvent = { pinned: boolean }
+/**
+ * The Windows accent colour the way Windows 11's own controls use it
+ * (WinUI's AccentFillColorDefault): its Dark 1 shade on light surfaces and
+ * its Light 2 shade on dark ones, as `#rrggbb`.
+ */
+export type SystemAccent = { light: string; dark: string }
 export type UpdateResult = { version: string; currentVersion: string; body: string | null }
 
 /** tauri-specta globals **/

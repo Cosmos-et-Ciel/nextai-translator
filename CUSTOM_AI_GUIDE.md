@@ -105,7 +105,7 @@
    - `change-text`：记下 `pendingSource`，原文变了就立刻切骨架（不再改 `exiting`，卡片在显示前保持透明休眠）。
    - `translated-text-chunk` 经 [inlineSnapshot.ts](src/tauri/windows/inlineSnapshot.ts) 的 `acceptSnapshot()` 判定：`ignore`（发自新选区/新模式之前的旧快照）/ `pending`（原文对了，但 `text` 仍属上一次运行 → 保持骨架）/ `show`。从根上消除"新原文下闪一下旧译文"。
    - **浮窗显示期间始终置顶**（Rust `show_inline_lookup_window` 不再在显示后撤掉 topmost）：点别处时被激活的窗口不会盖住浮窗，解散动效才看得见；隐藏时撤掉。「固定」与置顶分开：`handleTogglePin` 调命令 `set_inline_lookup_pinned(pinned)` 写 Rust 的 `INLINE_PINNED`，它决定失焦不关闭与「已显示时原地刷新」（`keep_position`），关闭时清零。
-   - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：等 `EXIT_MS`（= `DISSOLVE_DURATION` 500ms + 10ms，常量从 `InlineLookup.tsx` 导出）的收回动效后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
+   - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：等 `EXIT_MS`（= `DISSOLVE_DURATION` 440ms + 10ms，常量从 `InlineLookup.tsx` 导出）的解体动效后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
    - 将模式切换、重试、打开设置、展开完整窗口桥接到 `translator` 窗口与 Rust 命令；切模式时记 `pendingMode`（2s 兜底超时）并立刻切骨架。
    - **Phase B 新增**：
      - **首显补拉**：浮窗窗口由第一次显示懒创建，页面加载完时那次 `inline-lookup-shown` 早已发出。挂载后调 `commands.getInlineLookupShown()` 补取（窗口可见时返回最近一次 payload 的 JSON），按 `showSeq` 去重。缺了它首个浮窗会一直 `enterTick === 0`（休眠），卡在骨架高度、卡片底部被截断。
@@ -115,14 +115,15 @@
      - 替换：**先**发 `commands.replaceSourceText(text)` **再**走关闭动画——隐藏后的 WebView 可能被挂起，晚发的 IPC 不会执行。
 
 3. **[src/tauri/windows/ThumbWindow.tsx](src/tauri/windows/ThumbWindow.tsx)**（取词光球，光球重设计后）
-   - 72×72 逻辑像素透明窗口正中一个 32px 圆盘，图标是"翻译"通用符号：左上浅灰的拉丁字母 A + 右下靛蓝的「文」（SVG 线条手绘，20px，线宽 1.7）。窗口比圆盘大一圈，阴影（最远约圆盘下方 17px）和动画都落在窗口内，**不再出现方形裁切边**。
+   - 72×72 逻辑像素透明窗口正中一个 32px 圆盘，**按 Windows 11 原生控件来画**：图标直接用系统字体 Segoe Fluent Icons 的 `U+E8C1`「Characters」（A字，Win10 的 Segoe MDL2 Assets 也有同一码位），16px，与 Win11 按钮里的图标同尺寸；颜色是系统强调色。圆盘是 Win11 弹出面的中性底色（浅色 `#fcfcfc`、深色 `#2c2c2c`）加 1px 发丝描边（`rgba(0,0,0,0.0578)` / `rgba(255,255,255,0.0837)`）和中性黑阴影（最远约圆盘下方 13px）。窗口比圆盘大一圈，阴影和动画都落在窗口内。
+   - **系统强调色**：命令 `get_system_accent` 用 WinRT `UISettings::GetColorValue` 读 `AccentDark1`（浅色主题用）与 `AccentLight2`（深色主题用），即 WinUI 的 AccentFillColorDefault；读不到时用 Win11 默认蓝 `#0067c0` / `#4cc2ff`。光球挂载时和每次 `thumb-shown` 都重读一次，用户换了强调色不用重启。颜色作为 CSS 变量 `--accent`、`--on-accent`（强调色上的字色：浅色主题白、深色主题黑，即 TextOnAccentFillColorPrimary）挂在 `stage` 上。
    - 三层结构：`motion`（只负责入场/退场/绽开动画）→ `disc`（悬停/按下的变换与阴影）→ `glyph`。入场动画与悬停变换分在两层，互不覆盖（旧版 `animation: forwards` 会压住 `:hover` 的 transform）。
    - 状态全部由 Rust 事件驱动，不用 CSS `:hover`（窗口只在光标位于圆盘上时才可点击，离开后网页收不到 mouseleave，`:hover` 会卡住）：
-     - `thumb-shown { fromX, fromY }`：入场——从光标方向（±7px）滑出并以弹簧曲线放大（380ms），图标延迟 90ms 旋入，随后一圈靛蓝光环扩散一次（720ms）。**不再有无限循环动画**。
-     - `thumb-hover`（boolean）：悬停态——圆盘填充靛蓝渐变（伪元素淡入，渐变本身不能插值）、图标变白、上浮 1px 并放大到 1.08、阴影转为靛蓝色。按下 `:active` 缩到 0.92。
+     - `thumb-shown { fromX, fromY }`：入场——从光标方向（±7px）滑出并以弹簧曲线放大（380ms），图标延迟 90ms 缩放淡入，随后一圈强调色光环扩散一次（720ms）。**不再有无限循环动画**。
+     - `thumb-hover`（boolean）：悬停态——像 WinUI 强调色按钮：伪元素把纯色 `--accent` 淡入（167ms，Fluent 减速曲线 `cubic-bezier(0, 0, 0, 1)`），图标转 `--on-accent`，圆盘轻微放大到 1.04、阴影略加深（仍为中性黑）。按下 `:active` 缩到 0.94，填充降到 86% 不透明（对应 AccentFillColorTertiary）。
      - `thumb-hide`：140ms 淡出缩小到 0.72（`cubic-bezier(0.4, 0, 1, 1)`），Rust 150ms 后隐藏窗口。
      - `thumb-open`：点击后"绽开"——保持填充态，先胀到 1.16 再扩到 1.7 并淡出（260ms，`cubic-bezier(0.16, 1, 0.3, 1)`），与浮窗卡片从同一圆心展开衔接。
-   - 静态样式类要压过 react-jss 的函数样式（动态样式表插在静态表之后）时须加 `!important`（如 `latinHot` / `hanHot`、浮窗的 `cardRevealing`）。
+   - 静态样式类要压过 react-jss 的函数样式（动态样式表插在静态表之后）时须加 `!important`（如浮窗的 `cardRevealing`）。
 
 4. **[src/common/components/Translator.tsx](src/common/components/Translator.tsx)**（后台翻译引擎与完整版主窗）
    - 负责实际流式请求、历史记录、Action 管理与配置；向 `inline_lookup` 推送完整快照 `translated-text-chunk`。
@@ -228,6 +229,7 @@
     - 单实例回调（`tauri_plugin_single_instance::init`）：再次启动（桌面快捷方式 / 开始菜单）时直接 `show_translator_window(false, false, true)` 调出完整窗口，不再只弹"已在运行，请到托盘找"的通知；带 `--silently` 的重复自启动则保持静默。这样即使托盘图标丢失，用户双击快捷方式也总能找回应用。
 
 12. **[src-tauri/Cargo.toml](src-tauri/Cargo.toml)**
+    - `windows` crate 新增 WinRT 特性 `UI`、`UI_ViewManagement`（`get_system_accent` 读系统强调色）。
     - Windows 依赖新增 `webview2-com = "0.39.1"`（必须与 `Cargo.lock` 里 wry 用的版本一致，`webview.controller()` 返回的类型才能直接用）。
     - `windows` crate 新增特性：`Win32_System_DataExchange`、`Win32_System_Memory`、`Win32_System_SystemInformation`、`Win32_UI_Input_KeyboardAndMouse`、`Win32_UI_Shell`、`Win32_UI_HiDpi`、`Win32_Graphics_Gdi`，Phase B 加 `Win32_UI_Accessibility`、`Win32_System_Com`。
 
@@ -288,8 +290,8 @@
   - 窗口退场：`130ms cubic-bezier(0.4, 0, 1, 1)`（利落收起）
   - 弹簧交互（滑块、图钉、光球、复制变形）：`240ms~280ms cubic-bezier(0.34, 1.56, 0.64, 1)`（轻微过冲回弹）
   - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（右上角按钮、结果区、信息行、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。
-  - 浮窗 → 关闭（收回）：**就是展开动画逐帧倒放**。`revealKeyframes(card, origin)` 生成展开与关闭共用的关键帧，关闭时卡片与各行都用同一组关键帧、同一条曲线 `cubic-bezier(0.16, 1, 0.3, 1)` 加 `direction: 'reverse'`（WAAPI 对反向播放的进度再套曲线，所以是精确的时间镜像）。时间线也镜像：展开时第 i 行在 `40 + 40i` ms 开始、播 300ms，卡片播 460ms；关闭时总长 `span = max(460, 40 + 40(n-1) + 300)`，第 i 行在 `span - (340 + 40i)` 开始倒放（最下面的 dock 先走），卡片在 `span - 460` 开始倒放，最后缩回光球半径的圆、在原点淡出。`fill: 'both'`：延迟期间保持可见，结束后保持透明（卡片随后挂 `cardDissolving` 休眠）。原点同展开（光球圆心）；没有展开点时取卡片左上角 (18, 18)。`DISSOLVE_DURATION` 是最多 5 行时的总长 500ms。倒放的曲线前段很慢（对应展开末尾的缓停），点别处后约 200ms 内变化很小，之后快速收拢。系统开启"减少动态效果"时仍用 130ms 的 CSS `cardExit`。重新显示时清理函数取消这些动画，再播展开。
-  - 光球：圆盘 32px，A 浅灰 + 文 靛蓝；悬停填充 `linear-gradient(145deg, #7479F7, #5B4FE9 52%, #7C4DEB)`、图标转白。阴影只用柔和的三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
+  - 浮窗 → 关闭（解体）：**从展开的起点开始、沿展开的方向解体**。展开是从原点（光球圆心；没有光球时是卡片左上角 (18, 18)）向外长出一个圆，关闭则是在同一个原点开一个向外扩大的「洞」：`frame`（卡片外 12px 的阴影缓冲层）上挂 `mask-image: radial-gradient(circle at 原点, transparent var(--nt-dissolve-radius), #000 calc(var(--nt-dissolve-radius) + 56px))`，用 Web Animations 让注册过的自定义属性 `--nt-dissolve-radius`（`CSS.registerProperty`，`<length>`，否则渐变不能插值）在 440ms 内从 -56px 走到 frame 的最远角，曲线是 Fluent 的 easy ease `cubic-bezier(0.33, 0, 0.67, 1)`。56px 的软边让卡片像被「吹散」而不是被硬切。遮罩放在 frame 而不是卡片上，是因为卡片上的 mask 会按 border-box 裁掉阴影，第一帧阴影就会突然消失。同时每个 `data-reveal` 行在软边碰到它时开始淡出、模糊 2px、朝远离原点的方向漂移 4px，到洞扫过它一半时消失（`bezierTimeFor` 反解曲线算出这两个时刻），所以内容是一行行先散开，玻璃底再被扫掉。卡片挂 `cardDissolving`（透明休眠），解体期间用一个 opacity 1→1 的动画顶住。`DISSOLVE_DURATION` 440ms，窗口 `EXIT_MS` 450ms 后隐藏。浏览器不支持 `CSS.registerProperty` 或系统开启"减少动态效果"时仍用 130ms 的 CSS `cardExit`。重新显示时清理函数取消动画并移除 frame 的遮罩，再播展开。
+  - 光球：Windows 11 原生风格——32px 中性圆盘 + Segoe Fluent Icons「Characters」(A字) 图标，颜色取系统强调色（浅色主题 AccentDark1、深色主题 AccentLight2）；悬停填充纯色强调色、图标转白（深色主题转黑）。光球是唯一跟随系统强调色的部件，浮窗仍用上面的靛蓝强调色。阴影只用中性黑的柔和三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
 
 ---
 
@@ -370,7 +372,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
    - 本进程是 Per-Monitor v2，UIA 的 `ElementFromPoint` / `GetBoundingRectangles` 都是**物理像素**；150% 缩放屏上用逻辑坐标去查会查到别处（用 PowerShell 的 `System.Windows.Automation` 排查时同样要换算）。
    - Chromium / Electron 程序（Antigravity、VS Code、浏览器）在第一次被 UIA 查询时才开始构建无障碍树，最初几次 `ElementFromPoint` 可能只返回整块 Group；所以避让在出光球后还会再查三次，最后一次在约 1.25s。网页里的按钮只有写成 `<button>` 或 `role=button` 才会被识别为 Button。
 12. **⚠️ 注入式工具会弄崩 WebView2**
-   - RivaTuner Statistics Server / MSI Afterburner、部分录屏或游戏覆盖层会把 DLL 注入所有进程，可能让 msedgewebview2.exe 崩溃。应用会自动重启自愈（见上文），但根治要在 RTSS 里为 `msedgewebview2.exe` 建配置并把 Application detection level 设为 None。排查时先看 `EBWebView\Crashpad\reports` 有没有 `.dmp`、`watson_metadata` 里的 `ModuleName`。
+   - RivaTuner Statistics Server / MSI Afterburner、部分录屏或游戏覆盖层会把 DLL 注入所有进程，可能让 msedgewebview2.exe 崩溃。应用会自动重启自愈（见上文），但根治要在 RTSS 里为 `msedgewebview2.exe` 建配置并把 Application detection level 设为 None。本机已建好：`D:\MSI Afterburner\RivaTuner Statistics Server\Profiles\msedgewebview2.exe.cfg`（`[Hooking] EnableHooking=0`、各 `Hook*=0`，与 RTSS 界面里选 None 写出的文件相同）。RTSSHooks64.dll 仍会经全局钩子载入浏览器进程，这是正常的，配置让它不再挂钩；RTSS 开机自启时读取配置。排查时先看 `EBWebView\Crashpad\reports` 有没有 `.dmp`、`watson_metadata` 里的 `ModuleName`。
 9. **⚠️ 调试 release 构建**
    - release 版没有控制台也没有 devtools，`println!` 无处可看。临时排查可以让 `fetch.rs::log_perf_line` 追加写入 `%TEMP%` 下的日志文件、前端用 `commands.logPerfLine()` 打点；**排查完必须删掉**再提交。
 7. **⚠️ 勿提交任何用户密钥**
