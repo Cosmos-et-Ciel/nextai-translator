@@ -164,6 +164,7 @@ dependencies = [
  "text-diff",
  "tiny_http",
  "tokio",
+ "webview2-com",
  "whatlang",
  "windows 0.61.3",
  "xcb 1.6.0",

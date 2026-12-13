@@ -1192,15 +1192,55 @@ const FRAME_PADDING = 12
 const REVEAL_START_RADIUS = 16
 const REVEAL_DURATION = 460
 const REVEAL_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)'
+/** The rows ease in one after another: 40ms, then 40ms apart, 300ms each. */
+const REVEAL_ROW_DELAY = 40
+const REVEAL_ROW_STEP = 40
+const REVEAL_ROW_DURATION = 300
+/** The most rows a card has: close button, result, two panels, dock. */
+const REVEAL_MAX_ROWS = 5
 /**
- * Closing folds the card back into the point it unfolded from (the top-left
- * corner when it has none): the circle shrinks to the orb's size while the
- * card scales down, its rows dissolving first, bottom to top. The popup
- * window waits this long before hiding (`InlineLookupWindow`'s EXIT_MS).
+ * Closing is the reveal played backwards, frame for frame (the same
+ * keyframes and curve, `direction: 'reverse'`): the rows leave bottom to
+ * top, then the card shrinks back into the circle it grew from and fades
+ * into the orb's place (the top-left corner when it had no orb). The popup
+ * window waits this long before hiding (`InlineLookupWindow`'s EXIT_MS): the
+ * longest timeline, with every row.
  */
-export const DISSOLVE_DURATION = 280
-const DISSOLVE_EASING = 'cubic-bezier(0.4, 0, 0.6, 1)'
+export const DISSOLVE_DURATION = Math.max(
+    REVEAL_DURATION,
+    REVEAL_ROW_DELAY + REVEAL_ROW_STEP * (REVEAL_MAX_ROWS - 1) + REVEAL_ROW_DURATION
+)
 const DISSOLVE_FALLBACK_ORIGIN = { x: 18, y: 18, fromBottom: false }
+
+type RevealPoint = { x: number; y: number; fromBottom: boolean }
+
+/** The reveal's keyframes for `card` unfolding from `origin`, shared by the close. */
+function revealKeyframes(card: HTMLElement, origin: RevealPoint) {
+    const width = card.offsetWidth
+    const height = card.offsetHeight
+    const y = origin.fromBottom ? height + origin.y : origin.y
+    const corners = [
+        [0, 0],
+        [width, 0],
+        [0, height],
+        [width, height],
+    ]
+    // Past the farthest corner by the shadow and some room to grow.
+    const radius = Math.max(...corners.map(([cx, cy]) => Math.hypot(cx - origin.x, cy - y))) + 64
+    const at = `${origin.x}px ${origin.fromBottom ? `calc(100% + ${origin.y}px)` : `${origin.y}px`}`
+    return {
+        at,
+        card: [
+            { clipPath: `circle(${REVEAL_START_RADIUS}px at ${at})`, transform: 'scale(0.9)', opacity: 0 },
+            { opacity: 1, offset: 0.24 },
+            { clipPath: `circle(${radius}px at ${at})`, transform: 'scale(1)', opacity: 1 },
+        ],
+        row: [
+            { opacity: 0, transform: `translateY(${origin.fromBottom ? 4 : -4}px)` },
+            { opacity: 1, transform: 'translateY(0)' },
+        ],
+    }
+}
 /** Below this dock width the thinking chip shows only its seconds. */
 const COMPACT_DOCK_WIDTH = 420
 const FOLD_OPEN_MS = 280
@@ -1211,7 +1251,7 @@ const RAIL_CLOSE_MS = 150
  * Where the card unfolds from, in its own CSS pixels: x from its left, y
  * from its top, or (`fromBottom`) downwards from its bottom edge.
  */
-export function revealOrigin(placement: InlinePlacement | null): { x: number; y: number; fromBottom: boolean } | null {
+export function revealOrigin(placement: InlinePlacement | null): RevealPoint | null {
     if (!placement || placement.originX === undefined || placement.originY === undefined) return null
     const scale = placement.scale > 0 ? placement.scale : 1
     const x = placement.originX / scale - FRAME_PADDING
@@ -1637,44 +1677,23 @@ export function InlineLookup({
     useLayoutEffect(() => {
         const card = cardRef.current
         if (!card || enterTick === 0 || !reveal || typeof card.animate !== 'function') return
-        const width = card.offsetWidth
-        const height = card.offsetHeight
-        const y = reveal.fromBottom ? height + reveal.y : reveal.y
-        const corners = [
-            [0, 0],
-            [width, 0],
-            [0, height],
-            [width, height],
-        ]
-        // Past the farthest corner by the shadow and some room to grow.
-        const radius = Math.max(...corners.map(([cx, cy]) => Math.hypot(cx - reveal.x, cy - y))) + 64
-        const at = `${reveal.x}px ${reveal.fromBottom ? `calc(100% + ${reveal.y}px)` : `${reveal.y}px`}`
-        card.style.transformOrigin = at
-        const animations = [
-            card.animate(
-                [
-                    { clipPath: `circle(${REVEAL_START_RADIUS}px at ${at})`, transform: 'scale(0.9)', opacity: 0 },
-                    { opacity: 1, offset: 0.24 },
-                    { clipPath: `circle(${radius}px at ${at})`, transform: 'scale(1)', opacity: 1 },
-                ],
-                { duration: REVEAL_DURATION, easing: REVEAL_EASING }
-            ),
-        ]
+        const frames = revealKeyframes(card, reveal)
+        card.style.transformOrigin = frames.at
+        const animations = [card.animate(frames.card, { duration: REVEAL_DURATION, easing: REVEAL_EASING })]
         card.querySelectorAll<HTMLElement>(':scope > [data-reveal]').forEach((row, index) => {
             animations.push(
-                row.animate(
-                    [
-                        { opacity: 0, transform: `translateY(${reveal.fromBottom ? 4 : -4}px)` },
-                        { opacity: 1, transform: 'translateY(0)' },
-                    ],
-                    { duration: 300, delay: 40 + index * 40, easing: REVEAL_EASING, fill: 'backwards' }
-                )
+                row.animate(frames.row, {
+                    duration: REVEAL_ROW_DURATION,
+                    delay: REVEAL_ROW_DELAY + index * REVEAL_ROW_STEP,
+                    easing: REVEAL_EASING,
+                    fill: 'backwards',
+                })
             )
         })
         return () => animations.forEach((animation) => animation.cancel())
     }, [enterTick, reveal])
 
-    // Closing dissolves the card back into where it unfolded from.
+    // Closing plays the reveal backwards, back into where it unfolded from.
     const revealRef = useRef(reveal)
     revealRef.current = reveal
     const enterTickRef = useRef(enterTick)
@@ -1684,48 +1703,32 @@ export function InlineLookup({
         const card = cardRef.current
         if (!exiting || !card || enterTickRef.current === 0 || typeof card.animate !== 'function') return
         if (prefersReducedMotion()) return
-        const origin = revealRef.current ?? DISSOLVE_FALLBACK_ORIGIN
-        const width = card.offsetWidth
-        const height = card.offsetHeight
-        const y = origin.fromBottom ? height + origin.y : origin.y
-        const radius =
-            Math.max(
-                Math.hypot(origin.x, y),
-                Math.hypot(width - origin.x, y),
-                Math.hypot(origin.x, height - y),
-                Math.hypot(width - origin.x, height - y)
-            ) + 16
-        const at = `${origin.x}px ${origin.fromBottom ? `calc(100% + ${origin.y}px)` : `${origin.y}px`}`
-        card.style.transformOrigin = at
-        const animations = [
-            card.animate(
-                [
-                    { clipPath: `circle(${radius}px at ${at})`, transform: 'scale(1)', opacity: 1 },
-                    { opacity: 1, offset: 0.4 },
-                    { clipPath: `circle(${REVEAL_START_RADIUS}px at ${at})`, transform: 'scale(0.94)', opacity: 0 },
-                ],
-                { duration: DISSOLVE_DURATION, easing: DISSOLVE_EASING, fill: 'forwards' }
-            ),
-        ]
+        const frames = revealKeyframes(card, revealRef.current ?? DISSOLVE_FALLBACK_ORIGIN)
+        card.style.transformOrigin = frames.at
         const rows = Array.from(card.querySelectorAll<HTMLElement>(':scope > [data-reveal]'))
+        // The entrance's timeline, mirrored: what ended last starts first.
+        const span = Math.max(
+            REVEAL_DURATION,
+            REVEAL_ROW_DELAY + REVEAL_ROW_STEP * (rows.length - 1) + REVEAL_ROW_DURATION
+        )
+        const animations = [
+            card.animate(frames.card, {
+                duration: REVEAL_DURATION,
+                delay: span - REVEAL_DURATION,
+                easing: REVEAL_EASING,
+                direction: 'reverse',
+                fill: 'both',
+            }),
+        ]
         rows.forEach((row, index) => {
             animations.push(
-                row.animate(
-                    [
-                        { opacity: 1, transform: 'translateY(0)', filter: 'blur(0px)' },
-                        {
-                            opacity: 0,
-                            transform: `translateY(${origin.fromBottom ? 3 : -3}px)`,
-                            filter: 'blur(1.5px)',
-                        },
-                    ],
-                    {
-                        duration: 170,
-                        delay: (rows.length - 1 - index) * 28,
-                        easing: 'cubic-bezier(0.4, 0, 1, 1)',
-                        fill: 'forwards',
-                    }
-                )
+                row.animate(frames.row, {
+                    duration: REVEAL_ROW_DURATION,
+                    delay: span - (REVEAL_ROW_DELAY + index * REVEAL_ROW_STEP + REVEAL_ROW_DURATION),
+                    easing: REVEAL_EASING,
+                    direction: 'reverse',
+                    fill: 'both',
+                })
             )
         })
         return () => animations.forEach((animation) => animation.cancel())

@@ -105,7 +105,7 @@
    - `change-text`：记下 `pendingSource`，原文变了就立刻切骨架（不再改 `exiting`，卡片在显示前保持透明休眠）。
    - `translated-text-chunk` 经 [inlineSnapshot.ts](src/tauri/windows/inlineSnapshot.ts) 的 `acceptSnapshot()` 判定：`ignore`（发自新选区/新模式之前的旧快照）/ `pending`（原文对了，但 `text` 仍属上一次运行 → 保持骨架）/ `show`。从根上消除"新原文下闪一下旧译文"。
    - **浮窗显示期间始终置顶**（Rust `show_inline_lookup_window` 不再在显示后撤掉 topmost）：点别处时被激活的窗口不会盖住浮窗，解散动效才看得见；隐藏时撤掉。「固定」与置顶分开：`handleTogglePin` 调命令 `set_inline_lookup_pinned(pinned)` 写 Rust 的 `INLINE_PINNED`，它决定失焦不关闭与「已显示时原地刷新」（`keep_position`），关闭时清零。
-   - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：等 `EXIT_MS`（= `DISSOLVE_DURATION` 280ms + 10ms，常量从 `InlineLookup.tsx` 导出）的解散动效后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
+   - 关闭（失焦 95ms / Esc / 关闭钮 / `inline-lookup-dismiss`）：等 `EXIT_MS`（= `DISSOLVE_DURATION` 500ms + 10ms，常量从 `InlineLookup.tsx` 导出）的收回动效后调 `commands.dismissInlineLookupWindow(showSeq)`；期间若被重新显示则放弃隐藏。隐藏后 `exiting` 保持 `true`（透明休眠帧），下次 WebView2 恢复可见时首帧不会是旧卡片。
    - 将模式切换、重试、打开设置、展开完整窗口桥接到 `translator` 窗口与 Rust 命令；切模式时记 `pendingMode`（2s 兜底超时）并立刻切骨架。
    - **Phase B 新增**：
      - **首显补拉**：浮窗窗口由第一次显示懒创建，页面加载完时那次 `inline-lookup-shown` 早已发出。挂载后调 `commands.getInlineLookupShown()` 补取（窗口可见时返回最近一次 payload 的 JSON），按 `showSeq` 去重。缺了它首个浮窗会一直 `enterTick === 0`（休眠），卡在骨架高度、卡片底部被截断。
@@ -223,9 +223,12 @@
     - 旧的 `bind_mouse_hook` 及 `SELECTED_TEXT` / `PREVIOUS_*` / `RELEASE_THREAD_ID` 全部移除，改为 `mouse_hook::bind_mouse_hook()`；`is_click_on_thumb` 不再存在（命中由 `mouse_hook.rs` 的光球矩形负责）。
     - `launch_ipc_server` 紧凑模式改走 `windows::open_compact_lookup`。
     - `automatic_update_checks_enabled()` 固定返回 `false`，防止上游自动更新把自定义版本覆盖回原版。
+    - **WebView2 崩溃自愈**（`windows::watch_webview_failures`，注册在翻译窗口、光球窗口与浮窗上）：用 `webview2-com`（与 wry 同版本 0.39.1，类型通用）给 `ICoreWebView2` 挂 `ProcessFailed`。**浏览器进程退出**（`BROWSER_PROCESS_EXITED`）时所有 webview 都死了——光球不再出现、任何窗口打开都是白屏，且无法原地复活——于是 `relaunch_after_webview_failure()` 先 `tauri_plugin_single_instance::destroy`（否则新进程会把自己交给正在退出的旧进程）、`cleanup_before_exit()`，再用原参数加 `--webview-recovery=N` 重启自己并 `exit(0)`。启动 60 秒内又崩算连续，N 累加；超过 3 次不再重启，改发通知说明原因。新进程带这个参数时先等 2N 秒再启动，给注入工具时间稳定下来。渲染进程崩溃或无响应只 `Reload()` 该页。实测案例：开机时 RivaTuner Statistics Server（MSI Afterburner 的 OSD）把 `RTSSHooks64.dll` 注入 msedgewebview2.exe，浏览器进程访问违规崩溃（Crashpad 报告在 `%LOCALAPPDATA%\xyz.yetone.apps.openai-translator\EBWebView\Crashpad\reports`，`watson_metadata` 里写着 `ProcessType=browser`、`ModuleName=RTSSHooks64.dll`）。
+    - **翻译窗口是否显示只由 Rust 决定**：setup 在非 `--silently` 启动时显示它，托盘、快捷键、浮窗按需显示。`TranslatorWindow` 的 `useMemoWindow` 固定 `show: false`——原来按 `!settings.runAtStartup` 由页面自己再显示一次，开机时配置读取若返回空（`get_config_content` 读失败时回退 `{}`），就会把自启动的窗口弹出来。`get_config_content_by_app` 读失败时会重试 5 次（每次 40ms），避免开机时杀毒扫描或本应用自己的原子保存（写 `config.json.tmp` 再 rename）占用文件导致页面拿到空配置。
     - 单实例回调（`tauri_plugin_single_instance::init`）：再次启动（桌面快捷方式 / 开始菜单）时直接 `show_translator_window(false, false, true)` 调出完整窗口，不再只弹"已在运行，请到托盘找"的通知；带 `--silently` 的重复自启动则保持静默。这样即使托盘图标丢失，用户双击快捷方式也总能找回应用。
 
 12. **[src-tauri/Cargo.toml](src-tauri/Cargo.toml)**
+    - Windows 依赖新增 `webview2-com = "0.39.1"`（必须与 `Cargo.lock` 里 wry 用的版本一致，`webview.controller()` 返回的类型才能直接用）。
     - `windows` crate 新增特性：`Win32_System_DataExchange`、`Win32_System_Memory`、`Win32_System_SystemInformation`、`Win32_UI_Input_KeyboardAndMouse`、`Win32_UI_Shell`、`Win32_UI_HiDpi`、`Win32_Graphics_Gdi`，Phase B 加 `Win32_UI_Accessibility`、`Win32_System_Com`。
 
 13. **[src-tauri/tauri.conf.json](src-tauri/tauri.conf.json)**
@@ -285,7 +288,7 @@
   - 窗口退场：`130ms cubic-bezier(0.4, 0, 1, 1)`（利落收起）
   - 弹簧交互（滑块、图钉、光球、复制变形）：`240ms~280ms cubic-bezier(0.34, 1.56, 0.64, 1)`（轻微过冲回弹）
   - 光球 → 浮窗展开（光球重设计）：浮窗卡片用 Web Animations 播放 460ms `cubic-bezier(0.16, 1, 0.3, 1)`——`clip-path: circle()` 从光球半径 16px 长到覆盖最远角 +64px，同时以光球圆心为 `transform-origin` 从 0.9 放大到 1，透明度在前 24% 内到 1；卡片内带 `data-reveal` 的行（右上角按钮、结果区、信息行、底栏）依次延迟 40ms + 40ms×序号淡入并位移 4px（300ms）。此时卡片的 CSS `cardEnter` 被 `cardRevealing` 关掉；没有 `placement`（如从完整界面收起）或系统开启"减少动态效果"时仍用 `cardEnter`。
-  - 浮窗 → 关闭（解散）：从哪里展开就收回到哪里——有展开点（光球圆心）时以它为原点，没有时取卡片左上角 (18, 18)。卡片 Web Animation 280ms `cubic-bezier(0.4, 0, 0.6, 1)`：`clip-path: circle()` 从最远角 +16px 缩到光球半径 16px，`scale` 1 → 0.94，透明度前 40% 保持 1、之后淡到 0（`fill: forwards`，卡片随后挂 `cardDissolving` 保持透明休眠）；各 `data-reveal` 行自下而上（dock 先走）每行错开 28ms，170ms 内淡出、向原点位移 3px 并模糊 1.5px，像一层层散开。系统开启"减少动态效果"时仍用 130ms 的 CSS `cardExit`。重新显示时清理函数取消这些动画，再播展开。
+  - 浮窗 → 关闭（收回）：**就是展开动画逐帧倒放**。`revealKeyframes(card, origin)` 生成展开与关闭共用的关键帧，关闭时卡片与各行都用同一组关键帧、同一条曲线 `cubic-bezier(0.16, 1, 0.3, 1)` 加 `direction: 'reverse'`（WAAPI 对反向播放的进度再套曲线，所以是精确的时间镜像）。时间线也镜像：展开时第 i 行在 `40 + 40i` ms 开始、播 300ms，卡片播 460ms；关闭时总长 `span = max(460, 40 + 40(n-1) + 300)`，第 i 行在 `span - (340 + 40i)` 开始倒放（最下面的 dock 先走），卡片在 `span - 460` 开始倒放，最后缩回光球半径的圆、在原点淡出。`fill: 'both'`：延迟期间保持可见，结束后保持透明（卡片随后挂 `cardDissolving` 休眠）。原点同展开（光球圆心）；没有展开点时取卡片左上角 (18, 18)。`DISSOLVE_DURATION` 是最多 5 行时的总长 500ms。倒放的曲线前段很慢（对应展开末尾的缓停），点别处后约 200ms 内变化很小，之后快速收拢。系统开启"减少动态效果"时仍用 130ms 的 CSS `cardExit`。重新显示时清理函数取消这些动画，再播展开。
   - 光球：圆盘 32px，A 浅灰 + 文 靛蓝；悬停填充 `linear-gradient(145deg, #7479F7, #5B4FE9 52%, #7C4DEB)`、图标转白。阴影只用柔和的三层（发丝描边 + 贴地阴影 + 环境阴影），全部落在 72px 窗口之内。
 
 ---
@@ -366,6 +369,8 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 11. **⚠️ UI Automation 的坐标与 Chromium 应用**
    - 本进程是 Per-Monitor v2，UIA 的 `ElementFromPoint` / `GetBoundingRectangles` 都是**物理像素**；150% 缩放屏上用逻辑坐标去查会查到别处（用 PowerShell 的 `System.Windows.Automation` 排查时同样要换算）。
    - Chromium / Electron 程序（Antigravity、VS Code、浏览器）在第一次被 UIA 查询时才开始构建无障碍树，最初几次 `ElementFromPoint` 可能只返回整块 Group；所以避让在出光球后还会再查三次，最后一次在约 1.25s。网页里的按钮只有写成 `<button>` 或 `role=button` 才会被识别为 Button。
+12. **⚠️ 注入式工具会弄崩 WebView2**
+   - RivaTuner Statistics Server / MSI Afterburner、部分录屏或游戏覆盖层会把 DLL 注入所有进程，可能让 msedgewebview2.exe 崩溃。应用会自动重启自愈（见上文），但根治要在 RTSS 里为 `msedgewebview2.exe` 建配置并把 Application detection level 设为 None。排查时先看 `EBWebView\Crashpad\reports` 有没有 `.dmp`、`watson_metadata` 里的 `ModuleName`。
 9. **⚠️ 调试 release 构建**
    - release 版没有控制台也没有 devtools，`println!` 无处可看。临时排查可以让 `fetch.rs::log_perf_line` 追加写入 `%TEMP%` 下的日志文件、前端用 `commands.logPerfLine()` 打点；**排查完必须删掉**再提交。
 7. **⚠️ 勿提交任何用户密钥**

@@ -157,7 +157,19 @@ pub fn get_config_content_by_app(app: &AppHandle) -> Result<String, String> {
     }
     let config_path = app_config_dir.join("config.json");
     if config_path.exists() {
-        match std::fs::read_to_string(&config_path) {
+        // As the session starts, an antivirus scan or the app's own atomic
+        // save (write config.json.tmp, rename over config.json) can hold the
+        // file for a moment. A failed read reaches the webviews as an empty
+        // config - default settings, no API key - so retry briefly first.
+        let mut read = std::fs::read_to_string(&config_path);
+        for _ in 0..5 {
+            if read.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            read = std::fs::read_to_string(&config_path);
+        }
+        match read {
             Ok(content) => {
                 if serde_json::from_str::<serde_json::Value>(&content).is_ok() {
                     Ok(content)

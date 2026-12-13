@@ -163,6 +163,14 @@ fn launch_ipc_server(server: &Server) {
 }
 
 fn main() {
+    windows::mark_app_started();
+    // Relaunched because WebView2 died at launch (see
+    // windows::watch_webview_failures): give whatever crashed it, an overlay
+    // still hooking processes as the session starts, a moment to settle.
+    let recovery = windows::webview_recovery_attempt();
+    if recovery > 0 {
+        std::thread::sleep(std::time::Duration::from_secs(2 * u64::from(recovery)));
+    }
     // Without a working WebView2 Runtime not a single window can be created,
     // so the app would only ever flash a frame and abort (discussion #1907).
     // Fail up front with an actionable dialog instead.
@@ -291,7 +299,8 @@ fn main() {
             app_handle.plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
             app_handle.plugin(tauri_plugin_updater::Builder::new().build())?;
             // create thumb window
-            let _ = windows::get_thumb_window(0, 0);
+            let thumb = windows::get_thumb_window(0, 0);
+            windows::watch_webview_failures(&thumb);
             // Pre-create the Quick Translator and writing-indicator panels —
             // but ONLY on macOS. There the raw cocoa msg_send calls (setLevel:,
             // etc.) must run on the AppKit main thread; if we let creation
@@ -311,11 +320,13 @@ fn main() {
             }
             if silently {
                 // create translator window
-                let _ = get_translator_window(false, false, false);
+                let window = get_translator_window(false, false, false);
+                windows::watch_webview_failures(&window);
                 windows::do_hide_translator_window();
                 debug_println!("translator window is hidden");
             } else {
                 let window = get_translator_window(false, false, false);
+                windows::watch_webview_failures(&window);
                 window.set_focus().unwrap();
                 window.show().unwrap();
             }

@@ -76,7 +76,12 @@ export function TranslatorWindow() {
 
     const { settings } = useSettings()
 
-    useMemoWindow({ size: true, position: false, show: !settings.runAtStartup })
+    // Rust alone decides whether this window shows: setup shows it unless the
+    // launch is an autostart (`--silently`), and the tray, hotkeys and popup
+    // show it on demand. Showing it from here too, keyed on
+    // `settings.runAtStartup`, could open it at sign-in: a config read that
+    // comes back empty while the session starts reads as runAtStartup off.
+    useMemoWindow({ size: true, position: false, show: false })
 
     useEffect(() => {
         setupAnalysis()

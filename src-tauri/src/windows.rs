@@ -474,6 +474,122 @@ pub fn set_webview_visibility(window: &tauri::WebviewWindow, visible: bool) {
 #[cfg(not(target_os = "windows"))]
 pub fn set_webview_visibility(_window: &tauri::WebviewWindow, _visible: bool) {}
 
+static APP_STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Called first thing in `main`.
+pub fn mark_app_started() {
+    APP_STARTED.get_or_init(std::time::Instant::now);
+}
+
+const WEBVIEW_RECOVERY_ARG: &str = "--webview-recovery=";
+/// Relaunches in a row, each soon after the last, before the app gives up.
+const MAX_WEBVIEW_RECOVERIES: u32 = 3;
+
+/// How many times in a row the app has relaunched itself after WebView2 died
+/// (0 for a normal launch).
+pub fn webview_recovery_attempt() -> u32 {
+    std::env::args()
+        .find_map(|arg| arg.strip_prefix(WEBVIEW_RECOVERY_ARG)?.parse().ok())
+        .unwrap_or(0)
+}
+
+/// WebView2's browser process can die under the app: at sign-in, RivaTuner
+/// Statistics Server (MSI Afterburner's overlay) injected RTSSHooks64.dll into
+/// it and crashed it. Every webview of the app goes with it - the orb never
+/// shows again and any window opens as a blank white frame - and an
+/// environment cannot be revived in place, so the app relaunches itself with
+/// the same arguments. A renderer that dies on its own only reloads its page.
+#[cfg(target_os = "windows")]
+pub fn watch_webview_failures(window: &tauri::WebviewWindow) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    };
+    use webview2_com::ProcessFailedEventHandler;
+
+    let label = window.label().to_string();
+    let _ = window.with_webview(move |webview| unsafe {
+        let Ok(core) = webview.controller().CoreWebView2() else {
+            return;
+        };
+        let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            args.ProcessFailedKind(&mut kind)?;
+            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                eprintln!("WebView2 browser process exited under {label}");
+                relaunch_after_webview_failure();
+            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
+            {
+                eprintln!("WebView2 renderer of {label} failed, reloading");
+                if let Some(sender) = sender {
+                    let _ = sender.Reload();
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        if let Err(e) = core.add_ProcessFailed(&handler, &mut token) {
+            eprintln!("cannot watch WebView2 failures: {e:?}");
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn watch_webview_failures(_window: &tauri::WebviewWindow) {}
+
+/// Relaunches the app after its WebView2 browser process died. A relaunch
+/// that dies again within a minute counts up; after MAX_WEBVIEW_RECOVERIES of
+/// those the app stays as it is and says why, instead of looping.
+#[cfg(target_os = "windows")]
+fn relaunch_after_webview_failure() {
+    use std::sync::atomic::AtomicBool;
+    use tauri_plugin_notification::NotificationExt;
+
+    static RELAUNCHING: AtomicBool = AtomicBool::new(false);
+    if RELAUNCHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let Some(handle) = APP_HANDLE.get() else {
+        return;
+    };
+    let soon = APP_STARTED
+        .get()
+        .is_some_and(|started| started.elapsed() < Duration::from_secs(60));
+    let attempt = if soon { webview_recovery_attempt() + 1 } else { 1 };
+    if attempt > MAX_WEBVIEW_RECOVERIES {
+        let _ = handle
+            .notification()
+            .builder()
+            .title("NextAI Translator")
+            .body("WebView2 keeps crashing at launch, so the app stopped restarting itself. An overlay or injection tool (such as RivaTuner Statistics Server) may be hooking msedgewebview2.exe: exclude it there, then start the app again.")
+            .show();
+        return;
+    }
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os()
+        .skip(1)
+        .filter(|arg| !arg.to_string_lossy().starts_with(WEBVIEW_RECOVERY_ARG))
+        .collect();
+    args.push(format!("{WEBVIEW_RECOVERY_ARG}{attempt}").into());
+    // The new instance must not find this one's single-instance lock and hand
+    // itself over to a process on its way out.
+    tauri_plugin_single_instance::destroy(handle);
+    handle.cleanup_before_exit();
+    match std::env::current_exe() {
+        Ok(exe) => {
+            if let Err(e) = std::process::Command::new(exe).args(args).spawn() {
+                eprintln!("cannot relaunch after WebView2 died: {e}");
+            }
+        }
+        Err(e) => eprintln!("cannot relaunch after WebView2 died: {e}"),
+    }
+    std::process::exit(0);
+}
+
 // A broken WebView2 Runtime (Windows' registry says it is installed but its
 // files are gone, so its own installer refuses to repair it - see discussion
 // #1907) used to surface as an unwrap panic on the first webview build: the
@@ -1253,6 +1369,7 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
             let window = checked_build(builder);
             post_process_window(&window);
             set_webview_visibility(&window, false);
+            watch_webview_failures(&window);
 
             window
         }
