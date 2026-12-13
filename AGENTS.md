@@ -1,6 +1,6 @@
 # Repository Guidelines
 
-> **Custom Minimalist UI Fork Notice**: Before modifying or building this customized Windows minimalist selection-translator fork, **read [CUSTOM_AI_GUIDE.md](CUSTOM_AI_GUIDE.md) first**. It documents the refactored UI architecture, cross-window event contracts, build/deploy pipeline to `D:\.workspace\@Tools\NextAI-Translator\app` (the git-ignored install folder inside this repo), and critical Windows pitfalls (`icacls` High integrity label — never `M` on this UAC-off machine, PowerShell `pnpm.cmd`, isolated desktop launch rules).
+> **Custom Minimalist UI Fork Notice**: Before modifying or building this customized Windows minimalist selection-translator fork, **read [HANDBOOK.md](HANDBOOK.md) first**. It is the fork's only project document: the product decisions already confirmed with the user, stage status, collaboration rules (commit identity, push to GitHub after every round), the per-round build/deploy/verify pipeline to `D:\.workspace\@Tools\NextAI-Translator\app` (the git-ignored install folder inside this repo), the UI architecture and cross-window event contracts, and critical Windows pitfalls (`icacls` High integrity label — never `M` on this UAC-off machine, PowerShell `pnpm.cmd`, isolated desktop launch rules). Update it at the end of every round.
 
 ## Project Structure & Module Organization
 - `src/browser-extension/` hosts extension surfaces (popup, options, background) and manifest tooling.

@@ -1,14 +1,92 @@
-# NextAI 极简划词助手 — AI 协作与迭代开发指南
+# NextAI 极简划词助手 · 项目手册
 
-> 本文档面向后续接手或共同迭代本项目的 **AI Agent 与开发者**，完整记录基于 `nextai-translator`（v0.6.81 / Tauri v2 + React 18）的极简划词 UI 重构架构、跨窗口通信契约、设计规范、一键编译部署流程与本机 Windows 关键避坑项。
+> 这是本项目唯一的项目文档，内容包括：
+> - 产品目标与已确认的决定
+> - 阶段进度
+> - 协作约定
+> - 技术参考：架构、事件契约、设计规范和本机避坑
+>
+> 接手的 AI 与开发者先读这份。每轮改动做完后同步更新它。
 
 ---
 
-## 1. 项目定位与目录关系
+## 0. 当前交付
 
-本项目是在上游 `nextai-translator/nextai-translator` 基础上定制的 **Windows 极简划词翻译助手**：
-- **默认交互**：鼠标划词弹出悬浮微光取词圆球（或按全局划词快捷键） → 在光标附近弹出高颜值透明毛玻璃极简译文卡片 → 点击窗外或 `Esc` 自动淡出收起。
-- **双模式无缝切换**：极简浮窗底部一行右端的 **展开图标 ↗**（以及双击这一行的空白处 / `Ctrl+Enter`），可一键展开完整的 NextAI Translator 主界面并无缝接管当前原文与译文；完整版顶栏也保留了切回极简浮窗的按钮。
+- **代码**
+  - 分支 `custom/minimal-ui`，每轮都推送到 GitHub 公开仓库 [Cosmos-et-Ciel/nextai-translator](https://github.com/Cosmos-et-Ciel/nextai-translator)。这个分支也是该仓库的默认分支。
+  - 基于上游 `nextai-translator/nextai-translator` v0.6.81（Tauri v2 + React 18），只改 Windows 桌面端。
+- **已部署**：`app\app.exe` 是 `9fe2d21`（游戏与全屏不出光球、动画速度）的构建。之后的提交只改了文档和目录。
+- **最近一次真实桌面验收**（`9fe2d21`）
+  - 设置页出现「全屏程序中不显示划词图标」（默认开）和「动画速度」（默认 1.2×）。
+  - 记事本双击出光球，点光球弹出浮窗并出结果，点外面约 0.6 秒解体收起。
+- **还没实测**：全屏不出光球没在游戏里实际验证过。当时只读了游戏窗口的属性来确认原因。
+
+---
+
+## 1. 产品目标与已确认的决定
+
+### 要做成什么
+
+Windows 上的极简划词翻译：
+1. 选中文字后，旁边出现一个小光球。
+2. 点光球，在文字旁展开一张译文卡片。
+3. 点卡片外面或按 `Esc` 收起。
+
+需要更多功能时，卡片可一键展开成完整的 NextAI Translator 主界面，并带上当前的原文和结果。完整界面的顶栏也能切回卡片。
+
+设计原则是**克制与精致并重**：
+- 视觉跟 Windows 11 原生控件走。
+- 动效有来有回。
+- 默认只开必要的功能，其余做成设置。
+
+### 已确认的产品规则
+
+改动下面任何一条前，先和用户确认。
+
+**光球**
+- **出现方式**：划词后先出光球，点了才弹浮窗。快捷键取词直接弹浮窗。
+- **外观**
+  - Windows 11 原生控件风格的 32px 中性圆盘。
+  - 图标是 A 在左下、文 在右上，中间两道弧形箭头一来一回。
+  - A 用中性墨色，文 用系统强调色，箭头浅灰。悬停时圆盘填满强调色。
+- **位置**
+  - 默认在选中文字末尾旁边，读不到选区时在鼠标松开处。
+  - 会避开别的程序的划词工具栏。
+  - 可设为始终跟随鼠标。
+- **消失**
+  - 固定只有「左键点别处」和「切换前台窗口」两种。
+  - 空闲、远离、滚轮、按键、右键/中键各是一个设置项，默认全关。
+- **不出光球的场合**（快捷键取词不受这些限制）
+  - 全屏和无边框全屏程序：游戏、视频、幻灯片。这是设置项，默认开。
+  - 光标被锁在窗口里：窗口化游戏、虚拟机。
+  - 黑名单里的程序。
+  - 密码框。
+  - 读不到选区、又没有系统 I 形光标或文本插入符的地方。
+
+**浮窗**
+- **布局**
+  - 没有标题栏，译文就是第一行。
+  - 所有控件收在底部一行：模式图标、原文、语种、思考时间、操作图标。
+- **关闭按钮**默认不显示，点外面就关。设置里可以打开；窗口固定时总会显示。
+- **拖动**：卡片上任何空白处都能拖动；按在文字上仍是选字。
+- **原文和模型的思考过程**默认收起，点了才展开，窗口不会随思考过程忽长忽短。
+- **长文本**：超过 8000 字的原文先请用户确认，再发请求。
+- **配色**跟随 Windows 系统强调色；换了强调色不用重启。
+
+**动效**
+- 浮窗从光球圆心展开；关闭时从同一个点出发、沿同一方向「吹散」。
+- 动画速度默认 1.2×，设置里可选 0.8×、1×、1.2×、1.5×、2×。
+
+**取词与其他行为**
+- **取词方式**
+  - 默认「智能」：用 UI Automation 读选区，不碰剪贴板。
+  - 「兼容」：复制选区，用完把剪贴板原样还原。
+- **自动更新**已关闭，免得上游更新把定制版覆盖回原版。
+- **启动**：再次双击快捷方式会调出完整窗口；开机自启时保持静默。
+
+---
+
+## 2. 目录、远端与协作约定
 
 ### 关键路径（严禁混淆）
 
@@ -20,9 +98,84 @@
 | **原版备份** | `D:\.workspace\@Tools\NextAI-Translator\app\app.exe.stock.bak` | 上游原版 v0.6.81 备份 |
 | **用户配置目录** | `%APPDATA%\xyz.yetone.apps.openai-translator\config.json` | 含用户的 DeepSeek API Key 与设置；**切勿修改 `tauri.conf.json` 中的 `identifier`**，否则配置无法继承 |
 
+### Git 与 GitHub
+
+- **远端**
+  - `origin` 是自己的公开 fork `Cosmos-et-Ciel/nextai-translator`。
+  - `upstream` 是上游 `nextai-translator/nextai-translator`。
+  - 开发分支是 `custom/minimal-ui`。
+  - GitHub 账号原名 AwesomeCiel，已改名为 Cosmos-et-Ciel，不要再写旧名。
+- **每轮做完都推送到 GitHub**：本地提交后紧接着执行 `git push origin custom/minimal-ui`，让 GitHub 上始终是最新的一份。这是用户在 2026-12-13 定的。
+- **提交身份**用仓库本地配置：`eliaschen2001v1` / `112267483+Cosmos-et-Ciel@users.noreply.github.com`。这是公开仓库，不要用个人邮箱提交。
+- **提交信息**沿用历史格式：英文，以 `feat:` / `fix:` / `docs:` / `chore:` 开头，正文说清改了什么、为什么。
+- **不要执行 `git clean -fdx`**：它会连 `app\` 运行目录一起删掉。
+
+### 必须遵守
+
+- **切勿修改 `src-tauri/tauri.conf.json` 的 `identifier`**，否则用户配置无法继承。
+- **不要提交任何用户密钥**；调试日志里打印配置时，对 API Key 脱敏。
+- **不要从 AI 的隔离终端拉起桌面 GUI**（原因见避坑清单）。结束用户正在运行的进程前，先征得同意。
+- **用 computer use 操控鼠标前先问一声**：用户可能正在玩游戏。
+- **语言**：与用户沟通用中文；代码、注释和提交信息用英文。
+- **不要修改 `D:\.workspace` 自身的权限。**
+
 ---
 
-## 2. 核心改造文件地图
+## 3. 每轮开发与交付流程
+
+每轮改动按下面的顺序做完，缺一步都不算完成：
+
+1. **类型检查**：`pnpm.cmd exec tsc --noEmit`。改动涉及单元测试时，再跑 `pnpm.cmd exec vitest run`。
+2. **前端构建**：`pnpm.cmd build-tauri-renderer`。
+3. **Release 编译**：`cargo build --release`，需要先载入 VS 的 `vcvars64.bat`。
+4. **部署**：停掉运行目录里的旧进程，覆盖 `app\app.exe`，给目录和 exe 设 **High** 完整性标签。
+5. **更新本手册**
+   - 写进新增的架构、事件契约、设置项和踩到的坑。
+   - 更新第 0 节「当前交付」和第 8 节「阶段与完成状态」。
+6. **在真实桌面验收**（computer use，先征得同意）
+   - 至少验：记事本划词出光球、点光球弹出浮窗、点外面收起。
+   - 再验本轮改动相关的项。
+7. **提交，并推送到 GitHub。**
+8. **提醒用户**双击桌面快捷方式启动、验收。
+
+### 编译与部署命令
+
+本机已安装全部编译依赖：`Node.js 26`、`pnpm 9.1.3`、`Rust 1.100 (x86_64-pc-windows-msvc)`、`Visual Studio 2022 Build Tools (VCTools)`、`WebView2 Runtime`。
+
+#### 快速增量编译与部署（PowerShell 5.1）
+
+```powershell
+# 1. 类型检查 + 构建前端 (约 10~15 秒)
+$env:PATH = "C:\Program Files\nodejs;$env:APPDATA\npm;" + $env:PATH
+Set-Location "D:\.workspace\@Tools\NextAI-Translator"
+& "$env:APPDATA\npm\pnpm.cmd" exec tsc --noEmit
+if ($LASTEXITCODE -ne 0) { exit 1 }
+& "$env:APPDATA\npm\pnpm.cmd" build-tauri-renderer
+if ($LASTEXITCODE -ne 0) { exit 1 }
+
+# 2. 增量编译 Rust Release (仅改前端时约 10~20 秒，改 Rust 时约 15~40 秒)
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+$vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+$cargoBin = "$env:USERPROFILE\.cargo\bin"
+cmd.exe /c "call `"$vcvars`" && set PATH=$cargoBin;%PATH% && cd /d `"D:\.workspace\@Tools\NextAI-Translator\src-tauri`" && cargo build --release"
+if ($LASTEXITCODE -ne 0) { exit 1 }
+
+# 3. 停止旧进程 -> 覆盖部署 -> 强制修复完整性级别
+$destDir = "D:\.workspace\@Tools\NextAI-Translator\app"
+$destExe = "$destDir\app.exe"
+Get-Process | Where-Object { $_.Path -eq $destExe } | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 600
+Copy-Item "D:\.workspace\@Tools\NextAI-Translator\src-tauri\target\release\app.exe" $destExe -Force
+icacls $destDir /setintegritylevel "(OI)(CI)H" | Out-Null
+icacls $destExe /setintegritylevel "H" | Out-Null
+```
+
+> **仅调前端样式时的极速预览**：也可在本地真实桌面终端跑 `pnpm dev-tauri` 享受 Vite HMR 毫秒级热更新，确认满意后再执行上方 Release 构建部署。
+
+---
+
+## 4. 核心改造文件地图
 
 主要自定义改动集中在以下源码文件（`src-tauri/gen/schemas/*.json` 为 Tauri 构建自动同步）：
 
@@ -243,7 +396,7 @@
 
 ---
 
-## 3. 跨窗口事件通信契约
+## 5. 跨窗口事件通信契约
 
 **架构核心**：隐藏的 `translator` 窗口是唯一的状态源与翻译执行引擎；`inline_lookup` 与 `thumb` 是纯轻量展示与交互层。修改或新增功能时请遵守以下事件契约：
 
@@ -280,7 +433,7 @@
 
 ---
 
-## 4. 视觉与动效设计规范
+## 6. 视觉与动效设计规范
 
 后续迭代 UI 请尽量延续以下视觉语言，保持整体协调：
 
@@ -301,44 +454,7 @@
 
 ---
 
-## 5. 本机编译与一键部署流程
-
-本机已安装全部编译依赖：`Node.js 26`、`pnpm 9.1.3`、`Rust 1.100 (x86_64-pc-windows-msvc)`、`Visual Studio 2022 Build Tools (VCTools)`、`WebView2 Runtime`。
-
-### 快速增量编译与部署（PowerShell 5.1）
-
-```powershell
-# 1. 类型检查 + 构建前端 (约 10~15 秒)
-$env:PATH = "C:\Program Files\nodejs;$env:APPDATA\npm;" + $env:PATH
-Set-Location "D:\.workspace\@Tools\NextAI-Translator"
-& "$env:APPDATA\npm\pnpm.cmd" exec tsc --noEmit
-if ($LASTEXITCODE -ne 0) { exit 1 }
-& "$env:APPDATA\npm\pnpm.cmd" build-tauri-renderer
-if ($LASTEXITCODE -ne 0) { exit 1 }
-
-# 2. 增量编译 Rust Release (仅改前端时约 10~20 秒，改 Rust 时约 15~40 秒)
-$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-$vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
-$cargoBin = "$env:USERPROFILE\.cargo\bin"
-cmd.exe /c "call `"$vcvars`" && set PATH=$cargoBin;%PATH% && cd /d `"D:\.workspace\@Tools\NextAI-Translator\src-tauri`" && cargo build --release"
-if ($LASTEXITCODE -ne 0) { exit 1 }
-
-# 3. 停止旧进程 -> 覆盖部署 -> 强制修复完整性级别
-$destDir = "D:\.workspace\@Tools\NextAI-Translator\app"
-$destExe = "$destDir\app.exe"
-Get-Process | Where-Object { $_.Path -eq $destExe } | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 600
-Copy-Item "D:\.workspace\@Tools\NextAI-Translator\src-tauri\target\release\app.exe" $destExe -Force
-icacls $destDir /setintegritylevel "(OI)(CI)H" | Out-Null
-icacls $destExe /setintegritylevel "H" | Out-Null
-```
-
-> **仅调前端样式时的极速预览**：也可在本地真实桌面终端跑 `pnpm dev-tauri` 享受 Vite HMR 毫秒级热更新，确认满意后再执行上方 Release 构建部署。
-
----
-
-## 6. 本机关键避坑清单（必读！）
+## 7. 本机关键避坑清单（必读！）
 
 1. **⚠️ PowerShell 脚本执行策略限制**
    - 本机默认禁止执行 `.ps1`，在 PowerShell 中直接敲 `npm` / `pnpm` 会报错；**请始终调用 `npm.cmd` 或 `& "$env:APPDATA\npm\pnpm.cmd"`**。
@@ -391,7 +507,36 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 
 ---
 
-## 7. 后续可迭代方向建议
+## 8. 阶段与完成状态
+
+按时间顺序：
+
+| 提交 | 日期 | 内容 |
+| :--- | :--- | :--- |
+| `f257242` | 12-11 | **基线**：极简浮窗、发光取词圆球、跨窗口事件桥、关闭自动更新、二次启动调出主窗口；部署时把 exe 标为 High 完整性 |
+| `185f24e` | 12-11 | 划词手势移到 worker 线程；取词时保留剪贴板；快捷键、光球、IPC 共用浮窗定位；浮窗不再闪旧结果；纯文本保留换行；词典结果有专门样式 |
+| `6712d1a` | 12-12 | **Phase B**：UI Automation 智能取词（不碰剪贴板），光球放在选区末尾；浮窗随流式内容长高；语言菜单、停止、错误分类、替换原文；按模式缓存结果；展开/收起时记住位置 |
+| `e8cdf44` | 12-12 | **Phase C**：超 8000 字先确认；程序黑名单；快捷键浮窗出现在选区旁；修复记事本三击；改用 Segoe UI Variable 字体 |
+| `ab2c671` | 12-12 | **光球重设计**：72px 点击穿透窗口里的 32px 圆盘，悬停由 Rust 驱动；点击后浮窗从光球圆心展开 |
+| `926efae` | 12-12 | 译文放在第一位；修复光球随机秒消失 |
+| `0aea88e` | 12-12 | 去掉标题栏；光球的消失规则做成设置，默认只保留点别处和切前台；光球放在选中文字后，并避开别的划词工具栏 |
+| `0cadc4e` | 12-12 | 控件收进一行，模式收成图标；关闭钮默认不显示；关闭时卡片收回原点；黑名单改为检查整条窗口链 |
+| `6c85c9d` | 12-12 | 浮窗显示期间一直置顶，关闭动画不再被盖住；原文/思考面板有展开收起动画 |
+| `8529d8d` | 12-13 | WebView2 崩溃后自动恢复（RTSS 注入导致）；开机自启不再弹窗 |
+| `0d8ee6d` | 12-13 | 关闭改为从原点「吹散」；光球改成 Windows 11 原生控件风格 |
+| `57fce71` | 12-13 | 浮窗跟随系统强调色；卡片任意空白处都可拖动 |
+| `235e639` | 12-13 | 光球图标：A 在左下、文 在右上，加两道弧形箭头 |
+| `9fe2d21` | 12-13 | 游戏和全屏程序里不出光球；新增动画速度设置（默认 1.2×） |
+| `9210b35` 起 | 12-13 | 源码与安装目录合并为一个文件夹；推送到 GitHub 公开 fork；旧文档 `CUSTOM_AI_GUIDE.md` 合并进本手册 |
+
+### 遗留与待验证
+
+- 全屏不出光球（`orbOffInFullscreen`）还没在游戏里实测过。
+- 完整界面和设置页仍是旧版 BaseUI 风格。统一方案见第 10 节，未实施。
+
+---
+
+## 9. 后续可迭代方向
 
 - **极简浮窗体验增强**
   - 增加「划词后直接弹出极简窗（跳过光球二次点击）」开关。（应用黑名单已在 Phase C 完成。）
@@ -399,11 +544,11 @@ icacls $destExe /setintegritylevel "H" | Out-Null
   - 增加 **一键收藏生词（★）**、**截图 OCR 入口**。（替换原文、思考抽屉已在 Phase B 完成。）
 - **视觉与主题升级**
   - 支持用户可选多种精致预设主题（如 Porcelain 瓷白 / Obsidian 曜石 / Dawn 晨曦 / Windows 11 Mica 亚克力真模糊）。
-  - 同步重构完整版 `TranslatorWindow` 与 `SettingsWindow` 的视觉风格，去除老旧 BaseUI 质感，与极简浮窗保持统一的设计系统——方案见第 8 节。
+  - 同步重构完整版 `TranslatorWindow` 与 `SettingsWindow` 的视觉风格，去除老旧 BaseUI 质感，与极简浮窗保持统一的设计系统——方案见第 10 节。
 
 ---
 
-## 8. 完整界面视觉统一方案（P2-7，仅方案，未实施）
+## 10. 完整界面视觉统一方案（P2-7，仅方案，未实施）
 
 **目标**：完整翻译窗口与设置页看起来和极简浮窗是同一个产品——同样的材质、圆角、字体、强调色与动效；不改功能、不改事件契约。
 
