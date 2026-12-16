@@ -630,19 +630,83 @@ pub fn show_webview2_broken_dialog(detail: &str) {
     }
 }
 
+/// RPC_E_DISCONNECTED: what creating a webview fails with while a browser
+/// process of another runtime version holds the user data folder.
+#[cfg(any(target_os = "windows", test))]
+const WEBVIEW_VERSION_CONFLICT: &str = "0x80010108";
+
+/// Whether a failed webview build is worth a relaunch. With other windows up
+/// the runtime evidently works, so a fresh process gets over it; at launch
+/// only the version conflict passes by itself, once the old browser process is
+/// gone. Anything else there is a runtime that really is missing or broken.
+#[cfg(any(target_os = "windows", test))]
+fn webview_failure_is_recoverable(has_windows: bool, detail: &str) -> bool {
+    has_windows || detail.contains(WEBVIEW_VERSION_CONFLICT)
+}
+
 fn handle_webview_build_failure(e: &tauri::Error) -> ! {
     #[cfg(target_os = "windows")]
     {
-        show_webview2_broken_dialog(&e.to_string());
+        let detail = e.to_string();
+        eprintln!("cannot create a webview: {detail}");
+        if let Some(handle) = APP_HANDLE.get() {
+            let has_windows = !handle.webview_windows().is_empty();
+            if webview_failure_is_recoverable(has_windows, &detail) {
+                // Does not come back, unless it gave up after several
+                // relaunches in a row.
+                let (tx, rx) = std::sync::mpsc::channel();
+                let _ = handle.run_on_main_thread(move || {
+                    relaunch_after_webview_failure();
+                    let _ = tx.send(());
+                });
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+        }
+        show_webview2_broken_dialog(&detail);
         std::process::exit(1);
     }
     #[cfg(not(target_os = "windows"))]
     panic!("failed to create webview window: {e}");
 }
 
+/// The WebView2 environment the app's windows already run in, if there is one.
+///
+/// Left to itself every window makes its own environment, which picks the
+/// newest runtime installed at that moment. Windows updates the runtime in the
+/// background, and the user data folder belongs to one browser process of one
+/// version, so the first window created after such an update failed with
+/// RPC_E_DISCONNECTED - usually the popup, which is created on first use.
+/// Sharing the environment keeps the whole app on the version it started with;
+/// the next launch picks up the new one.
+#[cfg(target_os = "windows")]
+fn shared_webview_environment(
+) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment> {
+    // Only ever moved between threads: the main thread takes the reference and
+    // hands it back to itself through the window builder.
+    struct Environment(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment);
+    unsafe impl Send for Environment {}
+
+    let windows = APP_HANDLE.get()?.webview_windows();
+    windows.values().find_map(|window| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        window
+            .with_webview(move |webview| {
+                let _ = tx.send(Environment(webview.environment()));
+            })
+            .ok()?;
+        let Environment(environment) = rx.recv_timeout(Duration::from_secs(5)).ok()?;
+        Some(environment)
+    })
+}
+
 pub fn checked_build<R: tauri::Runtime, M: tauri::Manager<R>>(
     builder: tauri::WebviewWindowBuilder<'_, R, M>,
 ) -> tauri::WebviewWindow<R> {
+    #[cfg(target_os = "windows")]
+    let builder = match shared_webview_environment() {
+        Some(environment) => builder.with_environment(environment),
+        None => builder,
+    };
     match builder.build() {
         Ok(window) => window,
         Err(e) => handle_webview_build_failure(&e),
@@ -2303,5 +2367,25 @@ pub async fn hide_writing_indicator() {
             }
             set_webview_visibility(&window, false);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::webview_failure_is_recoverable;
+
+    const CONFLICT: &str = "runtime error: failed to create webview: WebView2 error: WindowsError(Error { code: HRESULT(0x80010108), message: \"...\" })";
+    const NOT_FOUND: &str = "runtime error: failed to create webview: WebView2 error: WindowsError(Error { code: HRESULT(0x80070002), message: \"...\" })";
+
+    #[test]
+    fn a_version_conflict_is_recoverable_even_at_launch() {
+        assert!(webview_failure_is_recoverable(false, CONFLICT));
+        assert!(webview_failure_is_recoverable(true, CONFLICT));
+    }
+
+    #[test]
+    fn a_missing_runtime_at_launch_is_not() {
+        assert!(!webview_failure_is_recoverable(false, NOT_FOUND));
+        assert!(webview_failure_is_recoverable(true, NOT_FOUND));
     }
 }
