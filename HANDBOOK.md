@@ -16,12 +16,12 @@
   - 分支 `custom/minimal-ui`，每轮都推送到 GitHub 公开仓库 [Cosmos-et-Ciel/nextai-translator](https://github.com/Cosmos-et-Ciel/nextai-translator)。这个分支也是该仓库的默认分支。
   - 基于上游 `nextai-translator/nextai-translator` v0.6.81（Tauri v2 + React 18），只改 Windows 桌面端。
 - **已部署**：`app\app.exe` 是 `be54fdc`（WebView2 运行时中途更新后不再报错退出）的构建。
-- **最近一次真实桌面验收**（`9fe2d21`）
-  - 设置页出现「全屏程序中不显示划词图标」（默认开）和「动画速度」（默认 1.2×）。
-  - 记事本双击出光球，点光球弹出浮窗并出结果，点外面约 0.6 秒解体收起。
+- **最近一次真实桌面验收**（`be54fdc`，2026-12-16）
+  - 先让 158 占住数据目录再启动程序（系统已装 159）：第一次建窗失败后约 0.3 秒自动重启，随后正常打开，没有弹错误框。
+  - 记事本拖选和双击都出光球；点光球弹出浮窗并出译文；点外面收起。
 - **还没实测**
   - 全屏不出光球没在游戏里实际验证过。当时只读了游戏窗口的属性来确认原因。
-  - `be54fdc` 用隔离的小程序验证过（先用 158 开窗，再用 159 开窗），还没在真实桌面上启动验收。
+  - 程序运行中途运行时被更新、再新建浮窗：只在隔离的小程序里复现并验证过，正式程序要等系统下次更新才会碰到。
 
 ---
 
@@ -470,6 +470,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
      - `WH_MOUSE_LL` 低级鼠标钩子收不到发往 High 窗口的输入 → **划词不出光球**；
      - `SendInput` 模拟 `Ctrl+C` 取词与一键插入译文 → 对 High 窗口无效。
      - 结果是进程活着却没有任何入口（"卡住实例"）。
+   - 标成 `M` 的程序打开网页时还会触发 Edge 的提示「现有实例正在以提升的权限运行」：它拉起的 Edge 是 Medium，没法把链接交给已在运行的 High Edge。博览Liber 就这样中招过（2026-12-16），Liber、MangaMax、Blender 的 exe 已改标 `H`。以后放进 `D:\.workspace` 的新程序也要标 `H`。
    - 进程实际完整性 = min(父进程级别, exe 标签级别)，所以标 `H` 只是去掉上限：在开启 UAC 的机器上由资源管理器（Medium）启动仍是 Medium，不会提权。
    - 自检命令：`icacls D:\.workspace\@Tools\NextAI-Translator\app\app.exe | Select-String Mandatory` 应显示 `High Mandatory Level`；托盘图标首次注册成功后，`HKCU:\Control Panel\NotifyIconSettings` 下会出现 `ExecutablePath` 指向该 exe 的条目。
 3. **⚠️ 搬动仓库目录后要重装依赖、改快捷方式**
