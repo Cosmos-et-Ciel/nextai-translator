@@ -15,11 +15,13 @@
 - **代码**
   - 分支 `custom/minimal-ui`，每轮都推送到 GitHub 公开仓库 [Cosmos-et-Ciel/nextai-translator](https://github.com/Cosmos-et-Ciel/nextai-translator)。这个分支也是该仓库的默认分支。
   - 基于上游 `nextai-translator/nextai-translator` v0.6.81（Tauri v2 + React 18），只改 Windows 桌面端。
-- **已部署**：`app\app.exe` 是 `9fe2d21`（游戏与全屏不出光球、动画速度）的构建。之后的提交只改了文档和目录。
+- **已部署**：`app\app.exe` 是 `be54fdc`（WebView2 运行时中途更新后不再报错退出）的构建。
 - **最近一次真实桌面验收**（`9fe2d21`）
   - 设置页出现「全屏程序中不显示划词图标」（默认开）和「动画速度」（默认 1.2×）。
   - 记事本双击出光球，点光球弹出浮窗并出结果，点外面约 0.6 秒解体收起。
-- **还没实测**：全屏不出光球没在游戏里实际验证过。当时只读了游戏窗口的属性来确认原因。
+- **还没实测**
+  - 全屏不出光球没在游戏里实际验证过。当时只读了游戏窗口的属性来确认原因。
+  - `be54fdc` 用隔离的小程序验证过（先用 158 开窗，再用 159 开窗），还没在真实桌面上启动验收。
 
 ---
 
@@ -125,7 +127,7 @@ Windows 上的极简划词翻译：
 
 每轮改动按下面的顺序做完，缺一步都不算完成：
 
-1. **类型检查**：`pnpm.cmd exec tsc --noEmit`。改动涉及单元测试时，再跑 `pnpm.cmd exec vitest run`。
+1. **类型检查**：`pnpm.cmd exec tsc --noEmit`。改动涉及单元测试时，再跑 `pnpm.cmd exec vitest run`；改了 Rust 再跑 `cargo test --release`。其中 `ocr::tests::english_first_engine_list_still_reads_chinese` 在本机一定失败：它需要英文 OCR 语言包，本机只装了中文。
 2. **前端构建**：`pnpm.cmd build-tauri-renderer`。
 3. **Release 编译**：`cargo build --release`，需要先载入 VS 的 `vcvars64.bat`。
 4. **部署**：停掉运行目录里的旧进程，覆盖 `app\app.exe`，给目录和 exe 设 **High** 完整性标签。
@@ -383,6 +385,8 @@ icacls $destExe /setintegritylevel "H" | Out-Null
     - `launch_ipc_server` 紧凑模式改走 `windows::open_compact_lookup`。
     - `automatic_update_checks_enabled()` 固定返回 `false`，防止上游自动更新把自定义版本覆盖回原版。
     - **WebView2 崩溃自愈**（`windows::watch_webview_failures`，注册在翻译窗口、光球窗口与浮窗上）：用 `webview2-com`（与 wry 同版本 0.39.1，类型通用）给 `ICoreWebView2` 挂 `ProcessFailed`。**浏览器进程退出**（`BROWSER_PROCESS_EXITED`）时所有 webview 都死了——光球不再出现、任何窗口打开都是白屏，且无法原地复活——于是 `relaunch_after_webview_failure()` 先 `tauri_plugin_single_instance::destroy`（否则新进程会把自己交给正在退出的旧进程）、`cleanup_before_exit()`，再用原参数加 `--webview-recovery=N` 重启自己并 `exit(0)`。启动 60 秒内又崩算连续，N 累加；超过 3 次不再重启，改发通知说明原因。新进程带这个参数时先等 2N 秒再启动，给注入工具时间稳定下来。渲染进程崩溃或无响应只 `Reload()` 该页。实测案例：开机时 RivaTuner Statistics Server（MSI Afterburner 的 OSD）把 `RTSSHooks64.dll` 注入 msedgewebview2.exe，浏览器进程访问违规崩溃（Crashpad 报告在 `%LOCALAPPDATA%\xyz.yetone.apps.openai-translator\EBWebView\Crashpad\reports`，`watson_metadata` 里写着 `ProcessType=browser`、`ModuleName=RTSSHooks64.dll`）。
+    - **所有窗口共用一个 WebView2 环境**（`windows::shared_webview_environment`，在 `checked_build` 里生效，所以新窗口一律用 `checked_build` / `build_window` 创建）：wry 默认给每个窗口单独建环境，每次都选当时最新的运行时。系统在后台更新运行时后，数据目录还被旧版浏览器进程占着，之后新建的窗口就会以 `0x80010108`（RPC_E_DISCONNECTED）失败。现在新窗口沿用已有窗口的环境，整个程序一直用启动时的版本，下次启动再换新版。
+    - **建窗失败的处理**（`handle_webview_build_failure`）：已有别的窗口，或启动时遇到 `0x80010108`，就走上面的 `relaunch_after_webview_failure()` 自动重启（最多连续 3 次）。只有运行时真的缺失或损坏，或者重启次数用完，才弹「missing or broken」对话框。
     - **翻译窗口是否显示只由 Rust 决定**：setup 在非 `--silently` 启动时显示它，托盘、快捷键、浮窗按需显示。`TranslatorWindow` 的 `useMemoWindow` 固定 `show: false`——原来按 `!settings.runAtStartup` 由页面自己再显示一次，开机时配置读取若返回空（`get_config_content` 读失败时回退 `{}`），就会把自启动的窗口弹出来。`get_config_content_by_app` 读失败时会重试 5 次（每次 40ms），避免开机时杀毒扫描或本应用自己的原子保存（写 `config.json.tmp` 再 rename）占用文件导致页面拿到空配置。
     - 单实例回调（`tauri_plugin_single_instance::init`）：再次启动（桌面快捷方式 / 开始菜单）时直接 `show_translator_window(false, false, true)` 调出完整窗口，不再只弹"已在运行，请到托盘找"的通知；带 `--silently` 的重复自启动则保持静默。这样即使托盘图标丢失，用户双击快捷方式也总能找回应用。
 
@@ -504,6 +508,10 @@ icacls $destExe /setintegritylevel "H" | Out-Null
    - release 版没有控制台也没有 devtools，`println!` 无处可看。临时排查可以让 `fetch.rs::log_perf_line` 追加写入 `%TEMP%` 下的日志文件、前端用 `commands.logPerfLine()` 打点；**排查完必须删掉**再提交。
 13. **⚠️ 勿提交任何用户密钥**
    - 用户配置在 `%APPDATA%` 下，不进入本仓库；调试日志中打印配置时务必对 API Key 脱敏。
+14. **⚠️ WebView2 运行时会在程序运行时被更新**
+   - Edge 更新服务随时可能装上新版本；旧版只要还有进程在用就会保留。实测 2026-12-16：程序 17:58 以 158 启动，18:52 系统装了 159，之后第一次弹浮窗时建窗失败，报 `0x80010108` 并误报「WebView2 缺失或损坏」。
+   - 排查时对比三处版本：数据目录里的 `EBWebView\Last Version`（程序启动时用的版本）、注册表 `HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` 的 `pv`（当前版本）、`C:\Program Files (x86)\Microsoft\EdgeWebView\Application` 下各版本目录的创建时间。
+   - 复现方法：用环境变量 `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` 指定旧版目录开第一个窗口，清掉变量后在同一个数据目录再开一个。
 
 ---
 
@@ -528,6 +536,7 @@ icacls $destExe /setintegritylevel "H" | Out-Null
 | `235e639` | 12-13 | 光球图标：A 在左下、文 在右上，加两道弧形箭头 |
 | `9fe2d21` | 12-13 | 游戏和全屏程序里不出光球；新增动画速度设置（默认 1.2×） |
 | `9210b35` 起 | 12-13 | 源码与安装目录合并为一个文件夹；推送到 GitHub 公开 fork；旧文档 `CUSTOM_AI_GUIDE.md` 合并进本手册 |
+| `be54fdc` | 12-16 | 修复 WebView2 运行时在后台更新后弹浮窗时报错退出：所有窗口共用一个环境，建窗失败时自动重启 |
 
 ### 遗留与待验证
 
