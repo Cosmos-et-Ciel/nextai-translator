@@ -19,7 +19,7 @@ import { useCardMotion } from './motion'
 import { cardOrigin, type InlinePlacement } from './placement'
 import { SpeakButton } from './SpeakButton'
 import { type CardStyles, FRAME_PADDING, useCardStyles } from './styles'
-import { useSavedWidth, useWindowFit, type WindowFit } from './windowFit'
+import { useSavedWidth, useWindowFit } from './windowFit'
 
 /** The card's width inside a page, where nobody drags its edges. */
 const PAGE_WIDTH = 388
@@ -72,12 +72,11 @@ export function LookupCard(props: LookupCardProps) {
     const frameRef = useRef<HTMLDivElement>(null)
     const cardRef = useRef<HTMLDivElement>(null)
     const isDormant = exiting || enterTick === 0
-    const fit = useWindowFit(frameRef, {
+    const reserve = useWindowFit(frameRef, {
         enterTick,
         isDormant,
         height,
         maxHeight,
-        isAbove: placement?.placement === 'above',
         isStreaming: state.isLoading,
     })
     useSavedWidth(inlineLookupWidth, isDormant)
@@ -107,7 +106,8 @@ export function LookupCard(props: LookupCardProps) {
                 ...designTokens(isDark, accent),
                 ...size,
                 ['--nt-max-height' as string]: `${maxHeight}px`,
-                justifyContent: fit.isAbove ? 'flex-end' : 'flex-start',
+                // At the edge of the window that is next to the selection.
+                justifyContent: placement?.placement === 'above' ? 'flex-end' : 'flex-start',
                 colorScheme: isDark ? 'dark' : 'light',
             }}
             onMouseDown={handleMouseDown}
@@ -119,7 +119,7 @@ export function LookupCard(props: LookupCardProps) {
                     className={`${styles.surface} ${styles.card} ${isRevealing ? styles.cardRevealing : ''} ${exit}`}
                     onMouseDown={handleDrag}
                 >
-                    <CardContent {...props} state={state} styles={styles} fit={fit} isDesktop={isDesktop} />
+                    <CardContent {...props} state={state} styles={styles} reserve={reserve} isDesktop={isDesktop} />
                 </div>
             </div>
         </div>
@@ -129,7 +129,7 @@ export function LookupCard(props: LookupCardProps) {
 interface CardContentProps extends LookupCardProps {
     state: LookupState
     styles: CardStyles
-    fit: WindowFit
+    reserve: (extra: number) => void
     isDesktop: boolean
 }
 
@@ -137,7 +137,7 @@ function CardContent({
     session,
     state,
     styles,
-    fit,
+    reserve,
     isDesktop,
     pinned = false,
     refreshTick = 0,
@@ -228,7 +228,7 @@ function CardContent({
                 />
             </div>
 
-            <Panel fit={fit} styles={styles} isOpen={panel === 'source'}>
+            <Panel reserve={reserve} styles={styles} isOpen={panel === 'source'}>
                 <div className={styles.panel}>
                     <div className={styles.panelText}>{source.trim()}</div>
                     <SpeakButton
@@ -241,7 +241,7 @@ function CardContent({
                     />
                 </div>
             </Panel>
-            <Panel fit={fit} styles={styles} isOpen={panel === 'languages'}>
+            <Panel reserve={reserve} styles={styles} isOpen={panel === 'languages'}>
                 <LanguagePicker
                     value={targetLang}
                     onPick={(lang) => {
@@ -250,10 +250,10 @@ function CardContent({
                     }}
                     label='目标语言'
                     styles={styles}
-                    fold={{ isInstant: fit.isAbove, onReserve: fit.reserve }}
+                    onReserve={reserve}
                 />
             </Panel>
-            <Panel fit={fit} styles={styles} isOpen={panel === 'check' && canExplain(state)}>
+            <Panel reserve={reserve} styles={styles} isOpen={panel === 'check' && canExplain(state)}>
                 <Explanation state={state} session={session} styles={styles} />
             </Panel>
 
@@ -276,21 +276,15 @@ function CardContent({
 }
 
 interface PanelProps {
-    fit: WindowFit
+    reserve: (extra: number) => void
     styles: CardStyles
     isOpen: boolean
     children: React.ReactNode
 }
 
-function Panel({ fit, styles, isOpen, children }: PanelProps) {
+function Panel({ reserve, styles, isOpen, children }: PanelProps) {
     return (
-        <Fold
-            isOpen={isOpen}
-            isInstant={fit.isAbove}
-            onReserve={fit.reserve}
-            className={styles.fold}
-            innerClassName={styles.foldInner}
-        >
+        <Fold isOpen={isOpen} onReserve={reserve} className={styles.fold} innerClassName={styles.foldInner}>
             {children}
         </Fold>
     )

@@ -5,10 +5,8 @@ import { prefersReducedMotion } from './motion'
 const OPEN_MS = 280
 const CLOSE_MS = 200
 
-export interface FoldProps {
+interface FoldProps {
     isOpen: boolean
-    /** Takes its full height at once and only fades: for a window that grows upwards. */
-    isInstant?: boolean
     /** Told how much height is about to unfold, and 0 when it has. */
     onReserve?: (extra: number) => void
     className: string
@@ -21,33 +19,30 @@ export interface FoldProps {
  * from 0 to its content while it fades in, and reverses on close before it
  * unmounts.
  */
-export function Fold({ isOpen, isInstant = false, onReserve, className, innerClassName, children }: FoldProps) {
+export function Fold({ isOpen, onReserve, className, innerClassName, children }: FoldProps) {
     const ref = useRef<HTMLDivElement>(null)
     const [isMounted, setIsMounted] = useState(isOpen)
-    const latest = useRef({ isInstant, onReserve })
-    latest.current = { isInstant, onReserve }
+    const reserve = useRef(onReserve)
+    reserve.current = onReserve
     if (isOpen && !isMounted) setIsMounted(true)
     useLayoutEffect(() => {
         const element = ref.current
         if (!element) return
-        const { isInstant, onReserve } = latest.current
-        if (!element.animate || prefersReducedMotion() || (isInstant && !isOpen)) {
+        if (!element.animate || prefersReducedMotion()) {
             if (!isOpen) setIsMounted(false)
             return
         }
         if (isOpen) {
             const height = element.scrollHeight
             const animation = element.animate(
-                isInstant
-                    ? { opacity: [0, 1] }
-                    : { height: ['0px', `${height}px`], opacity: [0, 1], transform: ['translateY(4px)', 'none'] },
+                { height: ['0px', `${height}px`], opacity: [0, 1], transform: ['translateY(4px)', 'none'] },
                 { duration: OPEN_MS, easing: EASE_OUT }
             )
-            if (!isInstant) onReserve?.(height)
-            animation.onfinish = () => onReserve?.(0)
+            reserve.current?.(height)
+            animation.onfinish = () => reserve.current?.(0)
             return () => {
                 animation.cancel()
-                onReserve?.(0)
+                reserve.current?.(0)
             }
         }
         const animation = element.animate(

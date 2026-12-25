@@ -95,8 +95,8 @@ export class PreviewHost {
     private focused: string | null = null
     private showSeq = 0
     private lastShown: object | null = null
-    /** The popup's edge next to the selection, until the user moves it. */
-    private spot: { above: boolean; edge: number } | null = null
+    /** The part of the popup's window that is on show, in logical pixels. */
+    private view = { above: false, height: POPUP.skeleton, room: POPUP.skeleton }
     private pinned = false
     private lastBounds: [number, number, number, number] | null = null
     private pendingFile = ''
@@ -398,30 +398,51 @@ export class PreviewHost {
             : clamp(anchor.bottom + gap, 0, work.height - reading)
         const x = clamp(anchor.x - px(28), 0, Math.max(work.width - width, 0))
         this.lastBounds = null
-        this.setBounds('inline_lookup', { x, y: above ? edge - height : edge, width, height })
-        this.spot = { above, edge }
+        const max = Math.min(above ? edge : work.height - edge, Math.round(work.height * 0.75))
+        this.layOutPopup([x, above ? edge - height : edge, width], {
+            above,
+            height: POPUP.skeleton,
+            room: max / scale,
+        })
         const [originX, originY] = anchor.origin ?? [anchor.x, above ? anchor.top : anchor.bottom]
         return {
-            placement: {
-                placement: above ? 'above' : 'below',
-                originX: Math.round(originX - x),
-                originY: Math.round(originY - edge),
-                scale,
-            },
-            maxHeight: Math.min(above ? edge : work.height - edge, Math.round(work.height * 0.75)) / scale,
+            placement: above ? 'above' : 'below',
+            originX: Math.round(originX - x),
+            originY: Math.round(originY - edge),
+            scale,
         }
+    }
+
+    /** The window keeps the size of the tallest popup; only the part the card needs is there. */
+    private layOutPopup([x, y, width]: [number, number, number], view: PreviewHost['view']) {
+        this.view = view
+        const shown = Math.ceil(view.height * this.scale)
+        const height = Math.max(Math.round(view.room * this.scale), shown)
+        const hidden = view.above ? height - shown : 0
+        const win = this.ensure('inline_lookup')
+        const [top, bottom] = [hidden, height - hidden - shown].map((value) => `${value / this.scale}px`)
+        win.frame.style.clipPath = `inset(${top} 0 ${bottom} 0)`
+        const next = { x, y: y - hidden, width, height }
+        if (win.x !== next.x || win.y !== next.y || win.width !== width || win.height !== height) {
+            this.setBounds('inline_lookup', next)
+        }
+    }
+
+    private popupBounds(): [number, number, number, number] {
+        const { x, y, width, height } = this.ensure('inline_lookup')
+        const shown = Math.min(Math.ceil(this.view.height * this.scale), height)
+        return [x, this.view.above ? y + height - shown : y, width, shown]
     }
 
     private showPopup(content: { text: string; anchor: Anchor } | { handoff: string }) {
         const win = this.ensure('inline_lookup')
         const inPlace = 'text' in content && win.visible && this.pinned
-        const placed = 'text' in content && !inPlace ? this.placePopup(content.anchor) : null
-        if ('handoff' in content) this.spot = null
+        const placement = 'text' in content && !inPlace ? this.placePopup(content.anchor) : null
         this.lastShown = {
             showSeq: ++this.showSeq,
-            placement: placed?.placement ?? null,
-            height: win.height / this.scale,
-            maxHeight: placed?.maxHeight ?? (this.work().height * 0.75) / this.scale,
+            placement,
+            height: this.view.height,
+            maxHeight: this.view.room,
             inPlace,
             sourceEditable: this.sourceEditable,
             motionSpeed: this.motionSpeed,
@@ -433,18 +454,11 @@ export class PreviewHost {
     }
 
     private fitPopup(logicalHeight: number) {
-        const win = this.ensure('inline_lookup')
-        const height = Math.ceil(logicalHeight * this.scale)
-        const { spot } = this
-        const edge = spot?.above ? win.y + win.height : win.y
-        if (spot && Math.abs(edge - spot.edge) > 3) this.spot = null
-        const y = !this.spot
-            ? Math.max(Math.min(win.y, this.work().height - height), 0)
-            : this.spot.above
-            ? this.spot.edge - height
-            : win.y
-        this.setBounds('inline_lookup', { y, height })
-        return Boolean(this.spot?.above)
+        const [x, top, width, current] = this.popupBounds()
+        const view = { ...this.view, height: Math.min(logicalHeight, this.view.room) }
+        const height = Math.ceil(view.height * this.scale)
+        const y = view.above ? top + current - height : top
+        this.layOutPopup([x, Math.max(Math.min(y, this.work().height - height), 0), width], view)
     }
 
     private closePopup() {
@@ -477,7 +491,8 @@ export class PreviewHost {
                     ? JSON.stringify(this.lastShown)
                     : ''
             case 'fit_inline_lookup':
-                return this.fitPopup(args.height)
+                this.fitPopup(args.height)
+                return null
             case 'set_inline_lookup_pinned':
                 this.pinned = Boolean(args.pinned)
                 return null
@@ -488,15 +503,15 @@ export class PreviewHost {
                 this.closePopup()
                 return null
             case 'expand_inline_lookup': {
-                const popup = this.ensure('inline_lookup')
-                this.lastBounds = [popup.x, popup.y, popup.width, popup.height]
+                this.lastBounds = this.popupBounds()
+                const [x, y] = this.lastBounds
                 const work = this.work()
                 const full = this.ensure('translator')
                 const pad = Math.round(16 * this.scale)
                 const bar = Math.round(TITLE_BAR * this.scale)
                 this.setBounds('translator', {
-                    x: Math.min(popup.x + pad, Math.max(0, work.width - full.width)),
-                    y: Math.min(popup.y + pad, Math.max(0, work.height - full.height - bar)),
+                    x: Math.min(x + pad, Math.max(0, work.width - full.width)),
+                    y: Math.min(y + pad, Math.max(0, work.height - full.height - bar)),
                 })
                 this.emit('lookup-handoff', args.handoff, 'translator')
                 this.show('translator')
@@ -505,7 +520,11 @@ export class PreviewHost {
             case 'show_inline_lookup_window_command': {
                 if (this.lastBounds) {
                     const [x, y, width, height] = this.lastBounds
-                    this.setBounds('inline_lookup', { x, y, width, height })
+                    this.layOutPopup([x, y, width], {
+                        above: false,
+                        height: height / this.scale,
+                        room: Math.max(this.work().height * 0.75, height) / this.scale,
+                    })
                 }
                 this.showPopup({ handoff: args.handoff })
                 return null

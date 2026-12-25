@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type { LangCode } from '../../lang'
-import { Fold, type FoldProps } from './Fold'
+import { Fold } from './Fold'
 import { useWidth } from './hooks'
 import { Icon } from './icons'
 import { findLanguages, langName, QUICK_TARGETS, shortLangName } from './languages'
@@ -20,8 +20,8 @@ interface LanguagePickerProps {
     onPick: (lang: LangCode | undefined) => void
     label: string
     styles: CardStyles
-    /** How the full list unfolds in a window that follows its content. */
-    fold?: Pick<FoldProps, 'isInstant' | 'onReserve'>
+    /** Told how much height the full list is about to take, and 0 when it has. */
+    onReserve?: (extra: number) => void
 }
 
 /** The usual languages in one row, and all of them behind it. */
@@ -32,7 +32,7 @@ export function LanguagePicker({
     onPick,
     label,
     styles,
-    fold,
+    onReserve,
 }: LanguagePickerProps) {
     const [isOpen, setIsOpen] = useState(false)
     const [query, setQuery] = useState('')
@@ -89,7 +89,7 @@ export function LanguagePicker({
                     />
                 </button>
             </div>
-            <Fold isOpen={isOpen} {...fold} className={styles.fold} innerClassName={styles.allLanguages}>
+            <Fold isOpen={isOpen} onReserve={onReserve} className={styles.fold} innerClassName={styles.allLanguages}>
                 <input
                     // Opened on purpose: typing narrows the list at once.
                     autoFocus

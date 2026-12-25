@@ -1,60 +1,47 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { isDesktopApp, setSettings } from '../../utils'
-import { fitPopupHeight, GROW_STEP } from './fit'
+import { fitPopupHeight } from './fit'
 
 /** The popup's width, as in `windows.rs`. */
 export const MIN_WIDTH = 340
 export const MAX_WIDTH = 760
 export const DEFAULT_WIDTH = 420
 const MIN_HEIGHT = 96
-/** The window is made smaller only once the content has stopped moving. */
+/** The popup is made smaller only once the content has stopped moving. */
 const SHRINK_DELAY_MS = 120
 
 export interface WindowFrame {
     /** Counts the shows; 0 until the first one. */
     enterTick: number
-    /** Closing or hidden: the window is left alone. */
+    /** Closing or hidden: it is left alone. */
     isDormant: boolean
-    /** The window's logical height as Rust showed it. */
+    /** The popup's logical height as Rust showed it. */
     height?: number
-    /** How tall it may get there. */
+    /** How tall it may get there: the height of its window. */
     maxHeight: number
-    /** It grows upwards from the selection. */
-    isAbove: boolean
     isStreaming: boolean
 }
 
-export interface WindowFit {
-    /** The card sits on the window's bottom edge, which stays put. */
-    isAbove: boolean
-    /** Makes room for `extra` pixels that are about to unfold, in one step; 0 once they have. */
-    reserve(extra: number): void
-}
-
 /**
- * Keeps the transparent window as tall as the card. The width is the user's;
- * Rust keeps the edge next to the selection where it is, and the popup on
- * screen once the user has moved it.
+ * Keeps the part of the popup's window that is on show as tall as the card.
+ * The window itself has room for the tallest one from the start, so the card
+ * never moves with it. Returns a function that makes room for as many pixels
+ * as are about to unfold, in one step; to be called with 0 once they have.
  */
-export function useWindowFit(frameRef: RefObject<HTMLElement>, frame: WindowFrame): WindowFit {
+export function useWindowFit(frameRef: RefObject<HTMLElement>, frame: WindowFrame) {
     const { enterTick, isStreaming } = frame
     const isDesktop = isDesktopApp()
-    const [isAbove, setIsAbove] = useState(frame.isAbove)
     const latest = useRef(frame)
     latest.current = frame
-    const side = useRef(isAbove)
-    side.current = isAbove
-    /** The window's height as last asked for, and the least it is about to need. */
+    /** The height last asked for, and the least the card is about to need. */
     const fitted = useRef(0)
     const reserved = useRef(0)
     const fit = useRef<() => void>(() => undefined)
 
-    // Every show starts from the size and side Rust chose for it.
+    // Every show starts from the height Rust chose for it.
     useLayoutEffect(() => {
-        const { height, isAbove } = latest.current
-        fitted.current = height ?? window.innerHeight
+        fitted.current = latest.current.height ?? window.innerHeight
         reserved.current = 0
-        setIsAbove(isAbove)
         fit.current()
     }, [enterTick])
 
@@ -68,7 +55,7 @@ export function useWindowFit(frameRef: RefObject<HTMLElement>, frame: WindowFram
             try {
                 const { commands } = await import('@/tauri/bindings')
                 if (latest.current.isDormant) return
-                setIsAbove(await commands.fitInlineLookup(height))
+                await commands.fitInlineLookup(height)
             } catch (error) {
                 console.error('Failed to fit the popup', error)
             }
@@ -79,9 +66,6 @@ export function useWindowFit(frameRef: RefObject<HTMLElement>, frame: WindowFram
                 isStreaming: isStreaming || reserved.current > 0,
                 min: MIN_HEIGHT,
                 max: maxHeight,
-                // Above the selection the text moves up with every new line:
-                // the window goes with it, line by line.
-                step: isStreaming && !side.current ? GROW_STEP : 1,
             })
         }
         const run = () => {
@@ -112,15 +96,13 @@ export function useWindowFit(frameRef: RefObject<HTMLElement>, frame: WindowFram
 
     useEffect(() => fit.current(), [isStreaming])
 
-    const reserve = useCallback(
+    return useCallback(
         (extra: number) => {
             reserved.current = extra > 0 ? (frameRef.current?.offsetHeight ?? 0) + extra : 0
             fit.current()
         },
         [frameRef]
     )
-
-    return { isAbove, reserve }
 }
 
 /** Remembers the width the user drags the popup to, across restarts. */

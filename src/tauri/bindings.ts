@@ -101,12 +101,11 @@ export const commands = {
         await TAURI_INVOKE('dismiss_inline_lookup_window', { showSeq })
     },
     /**
-     * Makes the popup `height` logical pixels tall. The edge next to the
-     * selection stays where it is; a popup the user has moved grows downwards
-     * and is kept on screen. Returns whether it grows upwards.
+     * Makes the popup `height` logical pixels tall. It grows away from the edge
+     * next to the selection; one the user has moved makes room on the screen.
      */
-    async fitInlineLookup(height: number): Promise<boolean> {
-        return await TAURI_INVOKE('fit_inline_lookup', { height })
+    async fitInlineLookup(height: number): Promise<void> {
+        await TAURI_INVOKE('fit_inline_lookup', { height })
     },
     /**
      * Pins the popup (it stays open when it loses the focus) or unpins it.

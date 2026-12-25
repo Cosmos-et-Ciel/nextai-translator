@@ -39,6 +39,8 @@ export default defineConfig({
     server: {
         port: 3333,
         strictPort: true,
+        // Cargo locks files in there, and the server ends when it cannot watch one.
+        watch: { ignored: ['**/src-tauri/**', '**/dist/**', normalizePath(path.resolve(__dirname, 'app')) + '/**'] },
     },
     // to make use of `TAURI_DEBUG` and other env variables
     // https://tauri.studio/v1/api/config#buildconfig.beforedevcommand
@@ -51,10 +53,7 @@ export default defineConfig({
         // produce sourcemaps for debug builds
         sourcemap: !!process.env.TAURI_DEBUG,
         rollupOptions: {
-            input: [
-                normalizePath(path.resolve(__dirname, 'src/tauri/dummy.html')),
-                normalizePath(path.resolve(__dirname, 'src/tauri/index.html')),
-            ],
+            input: [normalizePath(path.resolve(__dirname, 'src/tauri/index.html'))],
             output: {
                 dir: 'dist/tauri',
             },

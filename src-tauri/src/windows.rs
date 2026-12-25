@@ -31,61 +31,33 @@ pub const WRITING_INDICATOR_WIN_NAME: &str = "writing_indicator";
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub const SCREENSHOT_WIN_NAME: &str = "screenshot";
 
-fn get_dummy_window() -> tauri::WebviewWindow {
-    let app_handle = APP_HANDLE.get().unwrap();
-    match app_handle.get_webview_window("dummy") {
-        Some(window) => {
-            debug_println!("Dummy window found!");
-            window
-        }
-        None => {
-            debug_println!("Create dummy window!");
-            checked_build(
-                tauri::WebviewWindowBuilder::new(
-                    app_handle,
-                    "dummy",
-                    tauri::WebviewUrl::App("src/tauri/dummy.html".into()),
-                )
-                .title("Dummy")
-                .visible(false),
-            )
-        }
-    }
-}
-
+/// The monitor the mouse is on.
 pub fn get_current_monitor() -> tauri::Monitor {
-    let window = get_dummy_window();
-    let (mouse_logical_x, mouse_logical_y): (i32, i32) = get_mouse_location().unwrap();
-    let scale_factor = window.scale_factor().unwrap_or(1.0);
-    let mut mouse_physical_position = PhysicalPosition::new(mouse_logical_x, mouse_logical_y);
+    let handle = APP_HANDLE.get().unwrap();
+    let primary = handle.primary_monitor().ok().flatten();
+    let (mouse_x, mouse_y) = get_mouse_location().unwrap();
+    let mut mouse = PhysicalPosition::new(mouse_x, mouse_y);
     if cfg!(target_os = "macos") {
-        mouse_physical_position =
-            LogicalPosition::new(mouse_logical_x as f64, mouse_logical_y as f64)
-                .to_physical(scale_factor);
+        let scale = primary
+            .as_ref()
+            .map_or(1.0, |monitor| monitor.scale_factor());
+        mouse = LogicalPosition::new(mouse_x as f64, mouse_y as f64).to_physical(scale);
     }
-    window
-        .available_monitors()
-        .map(|monitors| {
-            monitors
-                .iter()
-                .find(|monitor| {
-                    let monitor_physical_size = monitor.size();
-                    let monitor_physical_position = monitor.position();
-                    mouse_physical_position.x >= monitor_physical_position.x
-                        && mouse_physical_position.x
-                            <= monitor_physical_position.x + (monitor_physical_size.width as i32)
-                        && mouse_physical_position.y >= monitor_physical_position.y
-                        && mouse_physical_position.y
-                            <= monitor_physical_position.y + (monitor_physical_size.height as i32)
-                })
-                .cloned()
-        })
-        .unwrap_or_else(|e| {
-            eprintln!("Error get available monitors: {}", e);
-            None
-        })
-        .or_else(|| window.current_monitor().unwrap())
-        .or_else(|| window.primary_monitor().unwrap())
+    let monitors = handle.available_monitors().unwrap_or_else(|e| {
+        eprintln!("Error get available monitors: {}", e);
+        Vec::new()
+    });
+    let has_mouse = |monitor: &&tauri::Monitor| {
+        let (position, size) = (monitor.position(), monitor.size());
+        (position.x..=position.x + size.width as i32).contains(&mouse.x)
+            && (position.y..=position.y + size.height as i32).contains(&mouse.y)
+    };
+    monitors
+        .iter()
+        .find(has_mouse)
+        .cloned()
+        .or(primary)
+        .or_else(|| monitors.first().cloned())
         .expect("No current monitor found")
 }
 
@@ -1452,12 +1424,26 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
             .closable(false)
             .decorations(false)
             .transparent(true)
-            .shadow(false);
+            .shadow(false)
+            // It is made while the user is busy elsewhere, and a WebView that
+            // starts with the focus takes it from them, hidden or not.
+            .focused(false);
 
             let window = checked_build(builder);
             post_process_window(&window);
             set_webview_visibility(&window, false);
             watch_webview_failures(&window);
+            #[cfg(target_os = "windows")]
+            {
+                let_hidden_top_leave_screen(&window);
+                // Dragged to a monitor with another scale: the part on show
+                // is as many pixels as it takes there.
+                window.on_window_event(|event| {
+                    if let tauri::WindowEvent::ScaleFactorChanged { .. } = event {
+                        fit_inline_lookup(inline_view().height);
+                    }
+                });
+            }
 
             window
         }
@@ -1515,7 +1501,7 @@ pub struct LookupAnchor {
 /// The side of the selection the popup opens on, in physical pixels. `edge`
 /// (its top below the selection, its bottom above it) stays put while the
 /// popup grows into `room`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct InlineSpot {
     above: bool,
     edge: i32,
@@ -1554,8 +1540,162 @@ impl InlineSpot {
     }
 }
 
-/// Where the popup was put, until the user moves it.
-static INLINE_SPOT: std::sync::Mutex<Option<InlineSpot>> = std::sync::Mutex::new(None);
+/// The part of the popup's window that is on show, in logical pixels.
+///
+/// While the popup is on screen its window keeps one size, as tall as the
+/// popup may get, and only the part the card needs is there to be seen and
+/// clicked (a window region). A window that changes its size is drawn with
+/// its old contents for a frame, from its top left corner: growing upwards,
+/// the card jumped with every line of the answer.
+#[derive(Clone, Copy)]
+struct InlineView {
+    /// At the window's bottom, from where it grows upwards.
+    above: bool,
+    height: f64,
+    /// The height of the window.
+    room: f64,
+}
+
+static INLINE_VIEW: std::sync::Mutex<InlineView> = std::sync::Mutex::new(InlineView {
+    above: false,
+    height: INLINE_SKELETON_HEIGHT,
+    room: INLINE_SKELETON_HEIGHT,
+});
+
+fn inline_view() -> InlineView {
+    *INLINE_VIEW.lock().unwrap_or_else(|lock| lock.into_inner())
+}
+
+/// Whether a window can show a part of itself; elsewhere the popup's window
+/// is as tall as what it shows.
+const CAN_CLIP: bool = cfg!(target_os = "windows");
+
+/// Places the popup so that the part of it on show has its top left corner
+/// at (x, y), in physical pixels.
+fn lay_out_inline(
+    window: &tauri::WebviewWindow,
+    (x, y): (i32, i32),
+    width: i32,
+    scale: f64,
+    view: InlineView,
+) {
+    *INLINE_VIEW.lock().unwrap_or_else(|lock| lock.into_inner()) = view;
+    let shown = (view.height * scale).ceil() as i32;
+    if !CAN_CLIP {
+        set_window_bounds(window, x, y, width, shown);
+        return;
+    }
+    let height = ((view.room * scale).round() as i32).max(shown);
+    let hidden = if view.above { height - shown } else { 0 };
+    clip_inline(window, hidden, hidden + shown);
+    let is_there = window
+        .outer_position()
+        .is_ok_and(|p| (p.x, p.y) == (x, y - hidden))
+        && window
+            .outer_size()
+            .is_ok_and(|size| (size.width as i32, size.height as i32) == (width, height));
+    if !is_there {
+        set_window_bounds(window, x, y - hidden, width, height);
+    }
+}
+
+/// The part of the popup on show: x, y, width, height in physical pixels.
+fn inline_bounds(window: &tauri::WebviewWindow) -> Option<(i32, i32, i32, i32)> {
+    let (pos, size) = (window.outer_position().ok()?, window.outer_size().ok()?);
+    let (width, height) = (size.width as i32, size.height as i32);
+    if !CAN_CLIP {
+        return Some((pos.x, pos.y, width, height));
+    }
+    let view = inline_view();
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let shown = ((view.height * scale).ceil() as i32).min(height);
+    let y = if view.above {
+        pos.y + height - shown
+    } else {
+        pos.y
+    };
+    Some((pos.x, y, width, shown))
+}
+
+/// How much of the popup's window is hidden above the part on show.
+static INLINE_HIDDEN_TOP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Shows the rows of the popup's window from `top` to `bottom` only. The
+/// rest is transparent anyway, but would catch the clicks meant for what is
+/// behind it.
+fn clip_inline(window: &tauri::WebviewWindow, top: i32, bottom: i32) {
+    INLINE_HIDDEN_TOP.store(top, Ordering::Release);
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
+        /// Wider than any popup: the width is the user's to change.
+        const ANY_WIDTH: i32 = 1 << 14;
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                let region = CreateRectRgn(0, top, ANY_WIDTH, bottom);
+                // The window owns the region from here on, if it takes it.
+                if SetWindowRgn(HWND(hwnd.0 as _), Some(region), false) == 0 {
+                    let _ = DeleteObject(region.into());
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (window, bottom);
+}
+
+/// Dropping a window with its top off the screen, Windows puts it back at the
+/// top. Of the popup only the part on show counts: the rest may well be there.
+#[cfg(target_os = "windows")]
+fn let_hidden_top_leave_screen(window: &tauri::WebviewWindow) {
+    use std::sync::atomic::AtomicI32;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SWP_NOMOVE, WINDOWPOS, WM_EXITSIZEMOVE, WM_MOVING, WM_WINDOWPOSCHANGING,
+    };
+
+    const NOT_DRAGGED: i32 = i32::MIN;
+    /// How far from the top of the screen Windows may put it.
+    const PUT_BACK_SLACK: i32 = 8;
+    static DRAGGED_TOP: AtomicI32 = AtomicI32::new(NOT_DRAGGED);
+
+    unsafe extern "system" fn on_message(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        _data: usize,
+    ) -> LRESULT {
+        match message {
+            WM_MOVING => DRAGGED_TOP.store((*(lparam.0 as *const RECT)).top, Ordering::Release),
+            WM_EXITSIZEMOVE => DRAGGED_TOP.store(NOT_DRAGGED, Ordering::Release),
+            WM_WINDOWPOSCHANGING => {
+                let top = DRAGGED_TOP.load(Ordering::Acquire);
+                let hidden = INLINE_HIDDEN_TOP.load(Ordering::Acquire);
+                let pos = &mut *(lparam.0 as *mut WINDOWPOS);
+                if top != NOT_DRAGGED && hidden > 0 && !pos.flags.contains(SWP_NOMOVE) {
+                    let screen_top = get_current_monitor().work_area().position.y;
+                    if top < screen_top && (0..PUT_BACK_SLACK).contains(&(pos.y - screen_top)) {
+                        pos.y = top.max(screen_top - hidden);
+                    }
+                }
+            }
+            _ => {}
+        }
+        DefSubclassProc(hwnd, message, wparam, lparam)
+    }
+
+    let target = window.clone();
+    // Only the thread a window belongs to can do this.
+    let _ = window.run_on_main_thread(move || {
+        if let Ok(hwnd) = target.hwnd() {
+            let _ = unsafe { SetWindowSubclass(HWND(hwnd.0 as _), Some(on_message), 1, 0) };
+        }
+    });
+}
 
 /// Where the popup was placed relative to the selection, in physical pixels.
 #[derive(Clone, serde::Serialize)]
@@ -1576,7 +1716,7 @@ struct InlineShownPayload {
     show_seq: u32,
     /// `None` when the popup keeps its place: pinned, or back from the full window.
     placement: Option<InlinePlacement>,
-    /// The window's logical height now, and how tall it may get.
+    /// How tall the popup is now, and how tall it may get, in logical pixels.
     height: f64,
     max_height: f64,
     /// Pinned and already on screen: the popup refreshes in place.
@@ -1759,12 +1899,11 @@ fn inline_height_cap(work_height: i32) -> i32 {
 }
 
 /// Places the popup next to `anchor` (or to the line under the cursor),
-/// sized for the loading skeleton. Returns the placement and how tall, in
-/// physical pixels, the popup may get there.
+/// sized for the loading skeleton.
 fn place_inline_lookup_window(
     window: &tauri::WebviewWindow,
     anchor: Option<LookupAnchor>,
-) -> Option<(InlinePlacement, i32)> {
+) -> Option<InlinePlacement> {
     let monitor = get_current_monitor();
     let scale = monitor.scale_factor();
     let px = |logical: f64| (logical * scale).round() as i32;
@@ -1814,10 +1953,13 @@ fn place_inline_lookup_window(
     } else {
         spot.edge
     };
-    set_window_bounds(window, x, y, width, height);
-    if let Ok(mut last) = INLINE_SPOT.lock() {
-        *last = Some(spot);
-    }
+    let max_height = spot.room.min(inline_height_cap(work_height).max(reading));
+    let view = InlineView {
+        above: spot.above,
+        height: INLINE_SKELETON_HEIGHT,
+        room: max_height as f64 / scale,
+    };
+    lay_out_inline(window, (x, y), width, scale, view);
     // The popup unfolds from the orb, or from the selection's edge it opens
     // against. Relative to the edge that stays put as it grows.
     let (origin_x, origin_y) = anchor.origin.unwrap_or((
@@ -1834,8 +1976,7 @@ fn place_inline_lookup_window(
         origin_y: origin_y - spot.edge,
         scale,
     };
-    let max_height = spot.room.min(inline_height_cap(work_height).max(reading));
-    Some((placement, max_height))
+    Some(placement)
 }
 
 /// What a show of the popup is about.
@@ -1849,46 +1990,26 @@ enum InlineContent {
 
 fn show_inline_lookup_window(content: InlineContent) {
     let window = get_inline_lookup_window();
-    let (text, handoff, placed, in_place) = match content {
+    let (text, handoff, placement, in_place) = match content {
         InlineContent::Text(text, anchor) => {
             // Pinned and on screen, it takes the next selection where it is.
             let in_place =
                 window.is_visible().unwrap_or(false) && INLINE_PINNED.load(Ordering::Acquire);
-            let placed = if in_place {
+            let placement = if in_place {
                 None
             } else {
                 place_inline_lookup_window(&window, anchor)
             };
-            (Some(text), None, placed, in_place)
+            (Some(text), None, placement, in_place)
         }
-        InlineContent::Handoff(handoff) => {
-            if let Ok(mut spot) = INLINE_SPOT.lock() {
-                *spot = None;
-            }
-            (None, Some(handoff), None, false)
-        }
+        InlineContent::Handoff(handoff) => (None, Some(handoff), None, false),
     };
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let height = window
-        .inner_size()
-        .map(|size| size.height as f64 / scale)
-        .unwrap_or(INLINE_SKELETON_HEIGHT);
-    let (placement, max_height) = match placed {
-        Some((placement, max_height)) => {
-            let max_height = max_height as f64 / placement.scale;
-            (Some(placement), max_height)
-        }
-        None => {
-            let monitor = get_current_monitor();
-            let cap = inline_height_cap(monitor.work_area().size.height as i32);
-            (None, cap as f64 / monitor.scale_factor())
-        }
-    };
+    let view = inline_view();
     let payload = InlineShownPayload {
         show_seq: INLINE_SHOW_SEQ.fetch_add(1, Ordering::AcqRel) + 1,
         placement,
-        height,
-        max_height,
+        height: view.height,
+        max_height: view.room,
         in_place,
         source_editable: SOURCE_EDITABLE.load(Ordering::Acquire),
         motion_speed: crate::config::motion_speed(),
@@ -1965,48 +2086,31 @@ pub async fn dismiss_inline_lookup_window(show_seq: u32) {
     close_inline_lookup_window();
 }
 
-/// Makes the popup `height` logical pixels tall. The edge next to the
-/// selection stays where it is; a popup the user has moved grows downwards
-/// and is kept on screen. Returns whether it grows upwards.
+/// Makes the popup `height` logical pixels tall. It grows away from the edge
+/// next to the selection; one the user has moved makes room on the screen.
 #[tauri::command]
 #[specta::specta]
-pub fn fit_inline_lookup(height: f64) -> bool {
-    /// Physical pixels of rounding that do not count as the user's move.
-    const SLACK: i32 = 3;
+pub fn fit_inline_lookup(height: f64) {
     let Some(window) = APP_HANDLE
         .get()
         .and_then(|handle| handle.get_webview_window(INLINE_LOOKUP_WIN_NAME))
     else {
-        return false;
+        return;
     };
-    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
-        return false;
+    let Some((x, y, width, current)) = inline_bounds(&window) else {
+        return;
     };
-    let (width, current) = (size.width as i32, size.height as i32);
-    let height = (height * window.scale_factor().unwrap_or(1.0)).ceil() as i32;
-    let spot = INLINE_SPOT.lock().ok().and_then(|mut spot| {
-        *spot = spot.filter(|spot| {
-            let edge = if spot.above { pos.y + current } else { pos.y };
-            (edge - spot.edge).abs() <= SLACK
-        });
-        *spot
-    });
-    let y = match spot {
-        Some(spot) if spot.above => spot.edge - height,
-        Some(_) => pos.y,
-        None => match window.current_monitor() {
-            Ok(Some(monitor)) => {
-                let work = monitor.work_area();
-                let bottom = work.position.y + work.size.height as i32;
-                pos.y.min(bottom - height).max(work.position.y)
-            }
-            _ => pos.y,
-        },
-    };
-    if y != pos.y || height != current {
-        set_window_bounds(&window, pos.x, y, width, height);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let mut view = inline_view();
+    view.height = height.min(view.room);
+    let height = (view.height * scale).ceil() as i32;
+    let mut y = if view.above { y + current - height } else { y };
+    if let Ok(Some(monitor)) = window.current_monitor() {
+        let work = monitor.work_area();
+        let bottom = work.position.y + work.size.height as i32;
+        y = y.min(bottom - height).max(work.position.y);
     }
-    spot.is_some_and(|spot| spot.above)
+    lay_out_inline(&window, (x, y), width, scale, view);
 }
 
 /// Back from the full window to the popup: it returns where it was before
@@ -2034,12 +2138,18 @@ pub async fn show_inline_lookup_window_command(handoff: String) {
     });
     if let Some((x, y, width, height)) = bounds {
         let monitor = get_current_monitor();
+        let scale = monitor.scale_factor();
         let work = monitor.work_area();
         let (wx, wy) = (work.position.x, work.position.y);
         let (ww, wh) = (work.size.width as i32, work.size.height as i32);
         let x = x.clamp(wx, (wx + ww - width).max(wx));
         let y = y.clamp(wy, (wy + wh - height).max(wy));
-        set_window_bounds(&window, x, y, width, height);
+        let view = InlineView {
+            above: false,
+            height: height as f64 / scale,
+            room: inline_height_cap(wh).max(height) as f64 / scale,
+        };
+        lay_out_inline(&window, (x, y), width, scale, view);
     }
     show_inline_lookup_window(InlineContent::Handoff(handoff));
 }
@@ -2057,14 +2167,13 @@ pub async fn expand_inline_lookup(handoff: String) {
     let mut card_origin = None;
     if let Some(inline) = handle.get_webview_window(INLINE_LOOKUP_WIN_NAME) {
         if inline.is_visible().unwrap_or(false) {
-            if let (Ok(pos), Ok(size)) = (inline.outer_position(), inline.outer_size()) {
-                if let Ok(mut last) = LAST_INLINE_BOUNDS.lock() {
-                    *last = Some((pos.x, pos.y, size.width as i32, size.height as i32));
-                }
-                let scale = inline.scale_factor().unwrap_or(1.0);
-                let pad = (INLINE_FRAME_PADDING * scale).round() as i32;
-                card_origin = Some((pos.x + pad, pos.y + pad));
+            let bounds = inline_bounds(&inline);
+            if let Ok(mut last) = LAST_INLINE_BOUNDS.lock() {
+                *last = bounds;
             }
+            let scale = inline.scale_factor().unwrap_or(1.0);
+            let pad = (INLINE_FRAME_PADDING * scale).round() as i32;
+            card_origin = bounds.map(|(x, y, _, _)| (x + pad, y + pad));
         }
     }
     remember_active_window();
