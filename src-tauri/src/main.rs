@@ -37,7 +37,7 @@ use windows::{get_translator_window, CheckUpdateEvent, CheckUpdateResultEvent};
 
 use crate::ax_context::{read_ax_context_narrow, read_ax_context_wide};
 use crate::config::{clear_config_cache, get_config_content, ConfigUpdatedEvent};
-use crate::fetch::{fetch_stream, log_perf_line};
+use crate::fetch::{fetch_stream, init_abort_listener, log_perf_line};
 use crate::lang::detect_lang;
 use crate::ocr::{cut_image, finish_ocr, screenshot, start_ocr};
 use crate::tts::synthesize_local_tts;
@@ -162,6 +162,33 @@ fn launch_ipc_server(server: &Server) {
     }
 }
 
+// The Aptabase plugin's own panic hook sends the report with a blocking
+// request that panics again outside a Tokio runtime, so a panic anywhere
+// aborted the app before its message was printed (#2019). Print first, then
+// queue the report for the plugin's regular flush.
+fn install_panic_hook(app_handle: AppHandle) {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        let payload = info.payload();
+        let msg = payload
+            .downcast_ref::<&str>()
+            .map(|msg| msg.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        let location = info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_default();
+        let _ = app_handle.track_event(
+            "panic",
+            Some(json!({
+                "info": format!("{} ({})", msg, location),
+            })),
+        );
+    }));
+}
+
 fn main() {
     windows::mark_app_started();
     // Relaunched because WebView2 died at launch (see
@@ -191,6 +218,7 @@ fn main() {
     }
 
     let specta_builder = tauri_specta::Builder::<tauri::Wry>::new()
+        .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         .commands(tauri_specta::collect_commands![
             get_config_content,
             get_update_result,
@@ -256,23 +284,7 @@ fn main() {
 
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut app = tauri::Builder::default()
-        .plugin(
-            tauri_plugin_aptabase::Builder::new("A-US-9856842764")
-                .with_panic_hook(Box::new(|client, info, msg| {
-                    let location = info
-                        .location()
-                        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
-                        .unwrap_or_else(|| "".to_string());
-
-                    let _ = client.track_event(
-                        "panic",
-                        Some(json!({
-                            "info": format!("{} ({})", msg, location),
-                        })),
-                    );
-                }))
-                .build(),
-        )
+        .plugin(tauri_plugin_aptabase::Builder::new("A-US-9856842764").build())
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
@@ -296,6 +308,8 @@ fn main() {
             specta_builder_setup.mount_events(app);
             let app_handle = app.handle();
             APP_HANDLE.get_or_init(|| app.handle().clone());
+            install_panic_hook(app_handle.clone());
+            init_abort_listener(app_handle);
             tray::create_tray(&app_handle)?;
             app_handle.plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
             app_handle.plugin(tauri_plugin_updater::Builder::new().build())?;

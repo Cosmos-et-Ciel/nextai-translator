@@ -570,10 +570,9 @@ export function InlineLookupWindow() {
             const pending = commands.replaceSourceText(text)
             handleClose().catch(console.error)
             try {
-                const result = await pending
-                if (result.status === 'error') console.error('replace failed:', result.error)
+                await pending
             } catch (e) {
-                console.error(e)
+                console.error('replace failed:', e)
             }
         },
         [handleClose]

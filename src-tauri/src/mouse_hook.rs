@@ -218,7 +218,12 @@ pub fn bind_mouse_hook() {
         .expect("failed to start the selection hook worker");
 
     let mut mouse_manager = Mouse::new();
-    let hook_result = mouse_manager.hook(Box::new(move |event| on_hook_event(&tx, event)));
+    let hook_result = mouse_manager.hook(Box::new(move |event| {
+        // This runs inside a system callback, where a panic cannot unwind and
+        // aborts the whole app: drop the event instead.
+        let handle = std::panic::AssertUnwindSafe(|| on_hook_event(&tx, event));
+        let _ = std::panic::catch_unwind(handle);
+    }));
     match hook_result {
         Ok(_) => println!("mouse event Hooked!"),
         Err(e) => println!("Error: {}", e),
@@ -414,6 +419,7 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
     let gesture = GESTURE.load(Ordering::Acquire);
     let press = (p.x, p.y);
     let ibeam = p.ibeam || platform::cursor_is_ibeam();
+    let gesture_window = platform::foreground_window();
     std::thread::spawn(move || {
         std::thread::sleep(delay);
         if GESTURE.load(Ordering::Acquire) != gesture {
@@ -433,12 +439,19 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
                 // orb only under the system I-beam or in a control with a
                 // text caret: a game's own pointer passes for a text cursor,
                 // and UI Automation sees nothing in a game either.
-                (crate::selection::Probe::Unknown, editable) if ibeam || editable => {
+                (crate::selection::Probe::Unknown, editable)
+                    if (ibeam || editable) && crate::selection::copy_is_safe() =>
+                {
                     (None, editable)
                 }
                 (crate::selection::Probe::Unknown, _) => return,
             }
         } else {
+            // A double click can have opened another window: the copy would
+            // land there.
+            if platform::foreground_window() != gesture_window {
+                return;
+            }
             let text = crate::selection::read_selected_text();
             if text.trim().is_empty() {
                 return;

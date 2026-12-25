@@ -42,6 +42,18 @@ pub fn read_selected_text() -> String {
     get_selected_text::get_selected_text().unwrap_or_default()
 }
 
+/// Whether a copy may be tried in the window in front: Ctrl+C interrupts a
+/// console program and copies files in Explorer or on the desktop.
+#[cfg(target_os = "windows")]
+pub fn copy_is_safe() -> bool {
+    crate::utils::can_send_copy_shortcut_to(crate::utils::foreground_window_id())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn copy_is_safe() -> bool {
+    true
+}
+
 /// Reads the selection without the clipboard where the app allows it. Also
 /// tells whether the focused control accepts input (for "替换").
 #[cfg(target_os = "windows")]
@@ -491,6 +503,11 @@ mod win {
 
     pub fn read_selected_text() -> String {
         let _input_guard = crate::utils::INPUT_LOCK.lock();
+        // Every copy goes through here - the gesture in compat mode, a click
+        // on the orb, the hotkey - so this one check covers them all.
+        if !super::copy_is_safe() {
+            return String::new();
+        }
         // Without a snapshot the user's clipboard could not be put back, so
         // the copy is not attempted at all.
         let Some(snapshot) = capture_snapshot() else {
