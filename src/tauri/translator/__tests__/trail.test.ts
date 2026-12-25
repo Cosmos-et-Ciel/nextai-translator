@@ -37,6 +37,16 @@ describe('LookupTrail', () => {
         expect([source(), text()]).toEqual(['two', '二'])
     })
 
+    it('takes a lookup that comes back from the popup for the one it is', () => {
+        const { trail, set, text } = setup()
+        set({ view: 1, source: 'one', text: '一', targetLang: 'zh-Hans' })
+        set({ view: 2, source: 'one', text: '壹', targetLang: 'zh-Hans' })
+        expect(trail.getEnds()).toEqual({ canGoBack: false, canGoForward: false })
+        set({ view: 3, source: 'one', text: 'uno', targetLang: 'es' })
+        trail.go(-1)
+        expect(text()).toBe('壹')
+    })
+
     it('forgets the way forward once another lookup starts', () => {
         const { trail, set } = setup()
         set({ view: 1, source: 'one' })
@@ -67,7 +77,7 @@ describe('LookupTrail', () => {
         set({ view: 1, source: 'one' })
         for (let i = 0; i < 5; i++) set({ text: 'x'.repeat(i) })
         expect(listener).not.toHaveBeenCalled()
-        set({ view: 2 })
+        set({ view: 2, source: 'two' })
         expect(listener).toHaveBeenCalledOnce()
     })
 })

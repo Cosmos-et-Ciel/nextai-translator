@@ -8,6 +8,11 @@ export interface TrailEnds {
     canGoForward: boolean
 }
 
+/** Whether they ask the same: a lookup that has been to the popup and back is no other one. */
+function isSameLookup(a: LookupState, b: LookupState) {
+    return a.source === b.source && a.mode === b.mode && a.word === b.word && a.targetLang === b.targetLang
+}
+
 /** The lookups of a window in the order they were made, to go back and forth between as in a browser. */
 export class LookupTrail {
     private states: LookupState[] = []
@@ -43,7 +48,8 @@ export class LookupTrail {
 
     private follow() {
         const state = this.session.getState()
-        if (state.source && this.states[this.at]?.view === state.view) {
+        const last = this.states[this.at]
+        if (state.source && last && (last.view === state.view || isSameLookup(last, state))) {
             this.states[this.at] = state
         } else if (state.source) {
             this.states = [...this.states.slice(0, this.at + 1), state].slice(-LIMIT)

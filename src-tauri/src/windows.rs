@@ -1435,7 +1435,7 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
             watch_webview_failures(&window);
             #[cfg(target_os = "windows")]
             {
-                let_hidden_top_leave_screen(&window);
+                guard_inline_window(&window);
                 // Dragged to a monitor with another scale: the part on show
                 // is as many pixels as it takes there.
                 window.on_window_event(|event| {
@@ -1645,15 +1645,20 @@ fn clip_inline(window: &tauri::WebviewWindow, top: i32, bottom: i32) {
     let _ = (window, bottom);
 }
 
-/// Dropping a window with its top off the screen, Windows puts it back at the
-/// top. Of the popup only the part on show counts: the rest may well be there.
+/// What a window with a region needs to have kept from Windows:
+///
+/// - It draws an old style frame around such a window, white on a transparent
+///   one, whenever the window loses or gets the focus.
+/// - Dropped with its top off the screen, a window is put back at the top. Of
+///   the popup only the part on show counts: the rest may well be there.
 #[cfg(target_os = "windows")]
-fn let_hidden_top_leave_screen(window: &tauri::WebviewWindow) {
+fn guard_inline_window(window: &tauri::WebviewWindow) {
     use std::sync::atomic::AtomicI32;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        SWP_NOMOVE, WINDOWPOS, WM_EXITSIZEMOVE, WM_MOVING, WM_WINDOWPOSCHANGING,
+        SWP_NOMOVE, WINDOWPOS, WM_EXITSIZEMOVE, WM_MOVING, WM_NCACTIVATE, WM_NCPAINT,
+        WM_WINDOWPOSCHANGING,
     };
 
     const NOT_DRAGGED: i32 = i32::MIN;
@@ -1670,6 +1675,9 @@ fn let_hidden_top_leave_screen(window: &tauri::WebviewWindow) {
         _data: usize,
     ) -> LRESULT {
         match message {
+            WM_NCPAINT => return LRESULT(0),
+            // -1: changes the state, but draws no frame.
+            WM_NCACTIVATE => return DefSubclassProc(hwnd, message, wparam, LPARAM(-1)),
             WM_MOVING => DRAGGED_TOP.store((*(lparam.0 as *const RECT)).top, Ordering::Release),
             WM_EXITSIZEMOVE => DRAGGED_TOP.store(NOT_DRAGGED, Ordering::Release),
             WM_WINDOWPOSCHANGING => {
