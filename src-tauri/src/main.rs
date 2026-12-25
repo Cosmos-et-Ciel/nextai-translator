@@ -339,6 +339,7 @@ fn main() {
             #[cfg(target_os = "windows")]
             std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_secs(3));
+                fetch::prepare_client();
                 windows::prepare_inline_lookup_window();
             });
             if silently {

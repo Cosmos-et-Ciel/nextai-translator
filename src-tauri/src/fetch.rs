@@ -165,6 +165,70 @@ fn get_client() -> Result<Client, String> {
     Ok(client)
 }
 
+/// The server that streamed the last answer, and when it was last talked to.
+struct Provider {
+    origin: reqwest::Url,
+    used: Instant,
+}
+
+static PROVIDER: Lazy<Mutex<Option<Provider>>> = Lazy::new(|| Mutex::new(None));
+
+/// Servers drop a connection that is idle for longer than a minute or two,
+/// and our own pool does after two.
+const CONNECTION_COOLS_AFTER: Duration = Duration::from_secs(60);
+
+/// Notes who answers the lookups. Only a model streams its answer as events;
+/// language detection, update checks and the like do not.
+fn remember_provider(resp: &reqwest::Response) {
+    let is_event_stream = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"));
+    if !is_event_stream {
+        return;
+    }
+    // The origin alone: a URL can carry a key in its query, or a password.
+    if let Ok(origin) = resp.url().origin().ascii_serialization().parse() {
+        *PROVIDER.lock() = Some(Provider {
+            origin,
+            used: Instant::now(),
+        });
+    }
+}
+
+/// The provider to connect to again, if its last connection has cooled down.
+fn cooled_provider(provider: &mut Option<Provider>) -> Option<reqwest::Url> {
+    let provider = provider.as_mut()?;
+    if provider.used.elapsed() < CONNECTION_COOLS_AFTER {
+        return None;
+    }
+    provider.used = Instant::now();
+    Some(provider.origin.clone())
+}
+
+/// Loads what the first request needs (the certificates, above all) before
+/// there is one.
+pub fn prepare_client() {
+    let _ = get_client();
+}
+
+/// Connects to the provider again while the orb waits to be clicked, so the
+/// lookup does not wait for the handshakes. The request is a bare `HEAD /`:
+/// no text, no key.
+pub fn warm_up_connection() {
+    let Some(origin) = cooled_provider(&mut PROVIDER.lock()) else {
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let Ok(client) = get_client() else { return };
+        let request = client.head(origin).timeout(Duration::from_secs(10));
+        if let Err(err) = request.send().await {
+            debug_println!("{}", describe_request_error("failed to warm up", err));
+        }
+    });
+}
+
 /// The request URL can carry an API key in its query string, and reqwest
 /// prints the URL in its errors.
 fn describe_request_error(context: &str, err: reqwest::Error) -> String {
@@ -352,6 +416,7 @@ async fn run_fetch_stream(
         .await
         .map_err(|err| describe_request_error("failed to call API", err))?;
     let headers_ms = send_started.elapsed().as_millis() as u64;
+    remember_provider(&resp);
 
     let status = resp.status();
 
@@ -569,6 +634,43 @@ mod tests {
         );
         let task = tokio::spawn(async move { registry.run(ID, stream).await });
         (task, emitted)
+    }
+
+    #[test]
+    fn only_a_connection_that_cooled_down_is_warmed_up_and_only_once() {
+        assert_eq!(cooled_provider(&mut None), None);
+        let origin: reqwest::Url = "https://api.example.com".parse().unwrap();
+        let mut provider = Some(Provider {
+            origin: origin.clone(),
+            used: Instant::now(),
+        });
+        assert_eq!(cooled_provider(&mut provider), None);
+        provider.as_mut().unwrap().used -= CONNECTION_COOLS_AFTER;
+        assert_eq!(cooled_provider(&mut provider), Some(origin));
+        assert_eq!(cooled_provider(&mut provider), None);
+    }
+
+    #[tokio::test]
+    async fn an_event_stream_is_remembered_by_its_origin_alone() {
+        let (listener, url) = local_server().await;
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream; charset=utf-8\r\n\
+                    content-length: 2\r\nconnection: close\r\n\r\nhi",
+                )
+                .await
+                .unwrap();
+        });
+        let registry = Arc::new(StreamAbortRegistry::default());
+        let (stream, _emitted) = start_stream(&registry, format!("{}v1/chat?key=SECRET", url));
+
+        within(stream).await.unwrap();
+        within(server).await.unwrap();
+        let origin = PROVIDER.lock().as_ref().unwrap().origin.to_string();
+        assert_eq!(origin, url);
     }
 
     #[tokio::test]

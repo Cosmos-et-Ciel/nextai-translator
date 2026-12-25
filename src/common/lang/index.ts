@@ -182,21 +182,30 @@ export async function googleDetectLang(text: string): Promise<LangCode | undefin
     return undefined
 }
 
-export async function bingDetectLang(text: string): Promise<LangCode | undefined> {
-    const tokenURL = 'https://edge.microsoft.com/translate/auth'
+/** Bing's token is good for ten minutes, and asking for one costs a round trip. */
+const BING_TOKEN_TTL_MS = 8 * 60 * 1000
+let bingToken: { value: string; expiresAt: number } | undefined
 
-    const fetcher = getUniversalFetch()
-
-    const tokenResp = await fetcher(tokenURL, {
+async function getBingToken(): Promise<string | undefined> {
+    if (bingToken && Date.now() < bingToken.expiresAt) return bingToken.value
+    const resp = await getUniversalFetch()('https://edge.microsoft.com/translate/auth', {
         method: 'GET',
         headers: {
             'User-Agent':
                 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/113.0.0.0 Safari/537.36 Edg/113.0.1774.42',
         },
     })
+    if (!resp.ok) return undefined
+    const value = await resp.text()
+    bingToken = { value, expiresAt: Date.now() + BING_TOKEN_TTL_MS }
+    return value
+}
 
-    if (tokenResp.ok) {
-        const token = await tokenResp.text()
+export async function bingDetectLang(text: string): Promise<LangCode | undefined> {
+    const fetcher = getUniversalFetch()
+    const token = await getBingToken()
+
+    if (token) {
         const url = `https://api-edge.cognitive.microsofttranslator.com/detect?${qs.stringify({
             'api-version': '3.0',
         })}`
@@ -230,6 +239,9 @@ export async function bingDetectLang(text: string): Promise<LangCode | undefined
             if (lang) {
                 return lang as LangCode
             }
+        } else {
+            // Turned down, perhaps for the token: ask for another next time.
+            bingToken = undefined
         }
     }
     return undefined
@@ -434,6 +446,7 @@ function rememberDetected(key: string, lang: LangCode) {
 
 export function clearDetectLangCache() {
     detectCache.clear()
+    bingToken = undefined
 }
 
 export async function detectLang(text: string): Promise<LangCode> {

@@ -58,6 +58,25 @@ describe('detectLang', () => {
         expect(await detectLang('hello world')).toBe('en')
     })
 
+    it('asks Bing for a token once, and for another one after it is turned down', async () => {
+        mocks.getSettings.mockResolvedValue({ languageDetectionEngine: 'bing' })
+        let isTurnedDown = false
+        mocks.fetch.mockImplementation(async (url: string) =>
+            url.includes('/translate/auth') ? jsonResponse('token') : jsonResponse([{ language: 'fr' }], !isTurnedDown)
+        )
+        const tokens = () => mocks.fetch.mock.calls.filter(([url]) => url.includes('/translate/auth')).length
+
+        expect(await detectLang('bonjour')).toBe('fr')
+        expect(await detectLang('merci')).toBe('fr')
+        expect(tokens()).toBe(1)
+        isTurnedDown = true
+        await detectLang('salut')
+        expect(tokens()).toBe(1)
+        isTurnedDown = false
+        expect(await detectLang('bonsoir')).toBe('fr')
+        expect(tokens()).toBe(2)
+    })
+
     it('honours the local engine without touching the network', async () => {
         mocks.getSettings.mockResolvedValue({ languageDetectionEngine: 'local' })
         expect(await detectLang('要求')).toBe('zh-Hans')

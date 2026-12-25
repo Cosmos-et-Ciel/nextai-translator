@@ -807,6 +807,7 @@ fn show_orb(
     let (cx, cy) = orb.center();
     let from = ((emerge.0 - cx).signum(), (emerge.1 - cy).signum());
     crate::windows::show_thumb(left - margin, top - margin, window_size, from);
+    crate::fetch::warm_up_connection();
     if let Some((x, y)) = platform::cursor_pos() {
         set_orb_hovered(orb.contains(x, y));
     }
