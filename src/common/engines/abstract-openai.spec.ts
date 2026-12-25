@@ -572,3 +572,36 @@ describe('AbstractOpenAI', () => {
         finishPerfTrace('test', { silent: true })
     })
 })
+
+describe('switching thinking off for one request', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+        vi.mocked(getSettings).mockResolvedValue({ thinkingEnabled: true } as never)
+    })
+
+    const bodyFor = async (engine: AbstractOpenAI, thinking?: boolean) => {
+        await engine.sendMessage({ ...createMessageRequest().req, thinking })
+        return JSON.parse(String(vi.mocked(fetchSSE).mock.calls[0][1].body))
+    }
+
+    it.each([
+        ['gpt-5.1', true],
+        ['gpt-6-luna', true],
+        ['gpt-5', false],
+        ['gpt-4o', false],
+        ['some-model', false],
+    ])('%s can skip it: %s', async (model, expected) => {
+        expect(await new TestOpenAIEngine(model).canSkipThinking(model)).toBe(expected)
+    })
+
+    it('overrules the setting', async () => {
+        const engine = () => new TestOpenAIEngine('gpt-5.1', 'https://example.com')
+        expect((await bodyFor(engine(), false)).reasoning_effort).toBe('none')
+        vi.mocked(fetchSSE).mockClear()
+        expect((await bodyFor(engine())).reasoning_effort).toBeUndefined()
+    })
+
+    it('never asks a local model twice', async () => {
+        expect(await new Ollama().canSkipThinking()).toBe(false)
+    })
+})

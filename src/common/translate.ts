@@ -7,6 +7,7 @@ import { getEngine } from './engines'
 import { getSettings } from './utils'
 import { ensurePerfTrace, markPerf, setPerfMeta } from './perf'
 import { throwIfAborted } from './abort'
+import type { ISettings } from './types'
 
 export type TranslateMode = 'translate' | 'polishing' | 'summarize' | 'analyze' | 'explain-code' | 'big-bang'
 export type APIModel =
@@ -32,6 +33,10 @@ interface BaseTranslateQuery {
     detectTo: LangCode
     mode?: Exclude<TranslateMode, 'big-bang'>
     action: Action
+    /** Turns the model's thinking on or off for this request; the settings decide when absent. */
+    thinking?: boolean
+    /** A quick answer to this very request: the model checks it and replies with the corrected version. */
+    draft?: string
     onMessage: (message: { content: string; role: string; isWordMode: boolean; isFullText?: boolean }) => Promise<void>
     /** Streamed reasoning ("thinking") text, for models that expose it. */
     onReasoning?: (content: string) => void
@@ -43,7 +48,7 @@ interface BaseTranslateQuery {
 
 type TranslateQueryBigBang = Omit<
     BaseTranslateQuery,
-    'mode' | 'action' | 'selectedWord' | 'detectFrom' | 'detectTo'
+    'mode' | 'action' | 'selectedWord' | 'detectFrom' | 'detectTo' | 'draft'
 > & {
     mode: 'big-bang'
     articlePrompt: string
@@ -205,6 +210,26 @@ export class QuoteProcessor {
         // console.debug('---- end of process quote end -----')
         return result
     }
+}
+
+/** Asks for the corrected version of a quick answer the reader already has on screen. */
+function genCheckPrompt(draft: string): string {
+    const task = oneLine`
+    The text in <draft> is a quick answer to the request above, and the reader already sees it.
+    Check it against the original text for mistranslations, omissions, wrong terms and unnatural wording,
+    then reply with the final version of the whole answer and nothing else.
+    Correct only what is wrong or clearly awkward, and keep every other word exactly as it is.
+    If nothing needs correcting, reply with the draft unchanged.
+    Never mention the draft or what you corrected.`
+    return `<draft>\n${draft}\n</draft>\n\n${task}`
+}
+
+/** Whether the settings have the model think before it answers this action. */
+export function isThinkingOn(action: Action, settings: ISettings): boolean {
+    if ((action.provider ?? settings.provider) === 'Claude') {
+        return Boolean(action.thinking ?? settings.claudeThinking)
+    }
+    return Boolean(settings.thinkingEnabled)
 }
 
 const chineseLangCodes = ['zh-Hans', 'zh-Hant', 'lzh', 'yue', 'jdbhw', 'xdbhw']
@@ -420,6 +445,9 @@ If you understand, say "yes", and then we will begin.`
     if (contentPrompt) {
         commandPrompt = `Only reply the result and nothing else. ${commandPrompt}:\n\n${contentPrompt.trimEnd()}`
     }
+    if (query.mode !== 'big-bang' && query.draft) {
+        commandPrompt += `\n\n${genCheckPrompt(query.draft)}`
+    }
     markPerf('prompt')
 
     const settings = await getSettings()
@@ -433,7 +461,7 @@ If you understand, say "yes", and then we will begin.`
     // Resolve Claude thinking settings
     let thinkingBudget: number | undefined
     if (effectiveProvider === 'Claude') {
-        const actionThinking = query.mode !== 'big-bang' ? query.action?.thinking : undefined
+        const actionThinking = query.mode !== 'big-bang' ? query.thinking ?? query.action?.thinking : undefined
         const actionThinkingLevel = query.mode !== 'big-bang' ? query.action?.thinkingLevel : undefined
         const isThinking = actionThinking ?? settings.claudeThinking
         const thinkingLevel = actionThinkingLevel ?? settings.claudeThinkingLevel ?? 'medium'
@@ -451,6 +479,7 @@ If you understand, say "yes", and then we will begin.`
         commandPrompt,
         modelOverride: effectiveModel,
         thinkingBudget,
+        thinking: query.mode !== 'big-bang' ? query.thinking : undefined,
         onMessage: async (message) => {
             await query.onMessage({ ...message, isWordMode })
         },

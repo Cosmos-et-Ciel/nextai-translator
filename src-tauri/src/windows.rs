@@ -560,7 +560,11 @@ fn relaunch_after_webview_failure() {
     let soon = APP_STARTED
         .get()
         .is_some_and(|started| started.elapsed() < Duration::from_secs(60));
-    let attempt = if soon { webview_recovery_attempt() + 1 } else { 1 };
+    let attempt = if soon {
+        webview_recovery_attempt() + 1
+    } else {
+        1
+    };
     if attempt > MAX_WEBVIEW_RECOVERIES {
         let _ = handle
             .notification()
@@ -1293,6 +1297,12 @@ pub async fn show_history_window() {
     show_when_rendered(&window);
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn show_settings_window_command() {
+    show_settings_window();
+}
+
 pub fn show_settings_window() {
     let handle = APP_HANDLE.get().unwrap();
     if let Some(window) = handle.get_webview_window(SETTINGS_WIN_NAME) {
@@ -1395,6 +1405,9 @@ pub fn get_updater_window() -> tauri::WebviewWindow {
 }
 
 pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
+    // The first lookup can come while the window is being prepared.
+    static CREATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _creation = CREATION.lock();
     let handle = APP_HANDLE.get().unwrap();
     let window = match handle.get_webview_window(INLINE_LOOKUP_WIN_NAME) {
         Some(window) => {
@@ -1417,9 +1430,9 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
             )
             .title("")
             .fullscreen(false)
-            .inner_size(width, 192.0)
-            .min_inner_size(340.0, 124.0)
-            .max_inner_size(580.0, 560.0)
+            .inner_size(width, INLINE_SKELETON_HEIGHT)
+            .min_inner_size(INLINE_MIN_WIDTH, INLINE_MIN_HEIGHT)
+            .max_inner_size(INLINE_MAX_WIDTH, INLINE_MAX_HEIGHT)
             .visible(false)
             .resizable(true)
             .skip_taskbar(true)
@@ -1442,12 +1455,31 @@ pub fn get_inline_lookup_window() -> tauri::WebviewWindow {
     window
 }
 
-/// Logical height of the popup while it shows the loading skeleton. Placement
-/// is decided with this height, not with the size the previous result left.
-const INLINE_SKELETON_HEIGHT: f64 = 236.0;
+/// Creates the popup ahead of the first lookup, which then does not wait for
+/// its page to load. Its WebView stays hidden, so it draws nothing.
+#[cfg(target_os = "windows")]
+pub fn prepare_inline_lookup_window() {
+    let is_used = config::get_config()
+        .ok()
+        .and_then(|c| c.use_compact_lookup)
+        .unwrap_or(true);
+    if is_used {
+        get_inline_lookup_window();
+    }
+}
+
+// The popup's size, in logical pixels. The width is the user's; the height
+// follows the content. `src/common/lookup/card/windowFit.ts` has the same limits.
 const INLINE_MIN_WIDTH: f64 = 340.0;
-const INLINE_MAX_WIDTH: f64 = 580.0;
-const INLINE_DEFAULT_WIDTH: f64 = 412.0;
+const INLINE_MAX_WIDTH: f64 = 760.0;
+const INLINE_DEFAULT_WIDTH: f64 = 420.0;
+const INLINE_MIN_HEIGHT: f64 = 96.0;
+/// Never reached: the popup is told how tall it may get where it opens.
+const INLINE_MAX_HEIGHT: f64 = 4000.0;
+/// While it shows the loading skeleton.
+const INLINE_SKELETON_HEIGHT: f64 = 236.0;
+/// The room for reading that the popup looks for next to the selection.
+const INLINE_READING_HEIGHT: f64 = 380.0;
 
 /// Counts popup shows. A close the popup asks for is honoured only while the
 /// show it was closing is still the latest one.
@@ -1469,12 +1501,52 @@ pub struct LookupAnchor {
     pub origin: Option<(i32, i32)>,
 }
 
-/// Set by the caller that knows where the selection is (the orb), taken by
-/// the next placement. Without it the popup is placed around the cursor.
-static PENDING_ANCHOR: std::sync::Mutex<Option<LookupAnchor>> = std::sync::Mutex::new(None);
+/// The side of the selection the popup opens on, in physical pixels. `edge`
+/// (its top below the selection, its bottom above it) stays put while the
+/// popup grows into `room`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct InlineSpot {
+    above: bool,
+    edge: i32,
+    room: i32,
+}
+
+impl InlineSpot {
+    /// Below the selection if there is room to read, otherwise wherever
+    /// there is more. Decided once per show: the popup never changes sides
+    /// while someone reads. Next to a selection as tall as the screen it
+    /// covers a part of it.
+    fn beside(
+        (top, bottom): (i32, i32),
+        gap: i32,
+        reading: i32,
+        (work_top, work_bottom): (i32, i32),
+    ) -> Self {
+        let reading = reading.min(work_bottom - work_top);
+        let below = work_bottom - (bottom + gap);
+        let above = top - gap - work_top;
+        if below >= reading || below >= above {
+            let edge = (bottom + gap).clamp(work_top, work_bottom - reading);
+            Self {
+                above: false,
+                edge,
+                room: work_bottom - edge,
+            }
+        } else {
+            let edge = (top - gap).clamp(work_top + reading, work_bottom);
+            Self {
+                above: true,
+                edge,
+                room: edge - work_top,
+            }
+        }
+    }
+}
+
+/// Where the popup was put, until the user moves it.
+static INLINE_SPOT: std::sync::Mutex<Option<InlineSpot>> = std::sync::Mutex::new(None);
 
 /// Where the popup was placed relative to the selection, in physical pixels.
-/// The popup keeps this edge anchored while its content grows.
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InlinePlacement {
@@ -1483,28 +1555,29 @@ struct InlinePlacement {
     /// top (below) or bottom (above), downwards positive.
     origin_x: i32,
     origin_y: i32,
-    anchor_x: i32,
-    anchor_top: i32,
-    anchor_bottom: i32,
-    gap: i32,
-    work_x: i32,
-    work_y: i32,
-    work_width: i32,
-    work_height: i32,
     scale: f64,
 }
 
+/// One show of the popup, everything its page needs in a single event.
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InlineShownPayload {
     show_seq: u32,
+    /// `None` when the popup keeps its place: pinned, or back from the full window.
     placement: Option<InlinePlacement>,
+    /// The window's logical height now, and how tall it may get.
+    height: f64,
+    max_height: f64,
     /// Pinned and already on screen: the popup refreshes in place.
     in_place: bool,
     /// The selection came from a control that accepts input.
     source_editable: bool,
     /// The user's motion speed, for the unfold and the dissolve.
     motion_speed: f64,
+    /// The selected text to look up...
+    text: Option<String>,
+    /// ...or the full window's lookup, a `LookupHandoff` as JSON.
+    handoff: Option<String>,
 }
 
 /// The latest `inline-lookup-shown` payload, for a page that loads after it.
@@ -1610,7 +1683,7 @@ static LAST_INLINE_BOUNDS: std::sync::Mutex<Option<(i32, i32, i32, i32)>> =
     std::sync::Mutex::new(None);
 
 /// The transparent margin around the popup's card, in logical pixels.
-const INLINE_FRAME_PADDING: f64 = 12.0;
+const INLINE_FRAME_PADDING: f64 = 16.0;
 
 /// Moves and resizes in one step, so the popup never shows an intermediate
 /// frame at the new size but the old position (or the reverse).
@@ -1636,35 +1709,43 @@ fn set_window_bounds(window: &tauri::WebviewWindow, x: i32, y: i32, width: i32, 
     let _ = window.set_size(PhysicalSize::new(width.max(1) as u32, height.max(1) as u32));
 }
 
-/// Places the popup under the selection (or above it when there is no room
-/// below), sized for the loading skeleton on the monitor under the cursor.
-fn place_inline_lookup_window(window: &tauri::WebviewWindow) -> Option<InlinePlacement> {
-    let (mouse_x, mouse_y) = get_mouse_location().ok()?;
+/// The room for the popup on a work area this tall, whatever is around it:
+/// it stays a popup.
+fn inline_height_cap(work_height: i32) -> i32 {
+    work_height * 3 / 4
+}
+
+/// Places the popup next to `anchor` (or to the line under the cursor),
+/// sized for the loading skeleton. Returns the placement and how tall, in
+/// physical pixels, the popup may get there.
+fn place_inline_lookup_window(
+    window: &tauri::WebviewWindow,
+    anchor: Option<LookupAnchor>,
+) -> Option<(InlinePlacement, i32)> {
     let monitor = get_current_monitor();
     let scale = monitor.scale_factor();
-    let pending = PENDING_ANCHOR
-        .lock()
-        .ok()
-        .and_then(|mut anchor| anchor.take());
+    let px = |logical: f64| (logical * scale).round() as i32;
+    let anchor = match anchor {
+        Some(anchor) => anchor,
+        None => {
+            let (mut x, mut y) = get_mouse_location().ok()?;
+            if cfg!(target_os = "macos") {
+                let physical = LogicalPosition::new(x as f64, y as f64).to_physical::<i32>(scale);
+                x = physical.x;
+                y = physical.y;
+            }
+            LookupAnchor {
+                x,
+                top: y - px(INLINE_LINE_ALLOWANCE),
+                bottom: y + px(INLINE_LINE_ALLOWANCE),
+                origin: None,
+            }
+        }
+    };
     // A new placement: an older expand no longer says where to collapse to.
     if let Ok(mut last) = LAST_INLINE_BOUNDS.lock() {
         *last = None;
     }
-    let anchor = pending.unwrap_or_else(|| {
-        let (mut x, mut y) = (mouse_x, mouse_y);
-        if cfg!(target_os = "macos") {
-            let physical = LogicalPosition::new(x as f64, y as f64).to_physical::<i32>(scale);
-            x = physical.x;
-            y = physical.y;
-        }
-        let line = (INLINE_LINE_ALLOWANCE * scale).round() as i32;
-        LookupAnchor {
-            x,
-            top: y - line,
-            bottom: y + line,
-            origin: None,
-        }
-    });
     let work = monitor.work_area();
     let (work_x, work_y) = (work.position.x, work.position.y);
     let (work_width, work_height) = (work.size.width as i32, work.size.height as i32);
@@ -1675,92 +1756,115 @@ fn place_inline_lookup_window(window: &tauri::WebviewWindow) -> Option<InlinePla
         .map(|size| size.width as f64 / current_scale)
         .unwrap_or(INLINE_DEFAULT_WIDTH)
         .clamp(INLINE_MIN_WIDTH, INLINE_MAX_WIDTH);
-    let width = (logical_width * scale).round() as i32;
-    let height = (INLINE_SKELETON_HEIGHT * scale).round() as i32;
-    let lead = (24.0 * scale).round() as i32;
-    let gap = (6.0 * scale).round() as i32;
-
-    let x = (anchor.x - lead).clamp(work_x, (work_x + work_width - width).max(work_x));
-    let below_y = anchor.bottom + gap;
-    let (placement, y) = if below_y + height <= work_y + work_height {
-        ("below", below_y.max(work_y))
+    let width = px(logical_width);
+    let height = px(INLINE_SKELETON_HEIGHT);
+    let x = (anchor.x - px(28.0)).clamp(work_x, (work_x + work_width - width).max(work_x));
+    let reading = px(INLINE_READING_HEIGHT);
+    let spot = InlineSpot::beside(
+        (anchor.top, anchor.bottom),
+        px(2.0),
+        reading,
+        (work_y, work_y + work_height),
+    );
+    let y = if spot.above {
+        spot.edge - height
     } else {
-        (
-            "above",
-            (anchor.top - gap - height).clamp(work_y, (work_y + work_height - height).max(work_y)),
-        )
+        spot.edge
     };
     set_window_bounds(window, x, y, width, height);
+    if let Ok(mut last) = INLINE_SPOT.lock() {
+        *last = Some(spot);
+    }
     // The popup unfolds from the orb, or from the selection's edge it opens
-    // against. Relative to the window's left and to its anchored edge (the
-    // top when below, the bottom when above), which stays put as it grows.
+    // against. Relative to the edge that stays put as it grows.
     let (origin_x, origin_y) = anchor.origin.unwrap_or((
         anchor.x,
-        if placement == "below" {
-            anchor.bottom
-        } else {
+        if spot.above {
             anchor.top
+        } else {
+            anchor.bottom
         },
     ));
-    let origin_y = if placement == "below" {
-        origin_y - y
-    } else {
-        origin_y - (y + height)
-    };
-    Some(InlinePlacement {
-        placement,
+    let placement = InlinePlacement {
+        placement: if spot.above { "above" } else { "below" },
         origin_x: origin_x - x,
-        origin_y,
-        anchor_x: anchor.x,
-        anchor_top: anchor.top,
-        anchor_bottom: anchor.bottom,
-        gap,
-        work_x,
-        work_y,
-        work_width,
-        work_height,
+        origin_y: origin_y - spot.edge,
         scale,
-    })
+    };
+    let max_height = spot.room.min(inline_height_cap(work_height).max(reading));
+    Some((placement, max_height))
 }
 
-pub fn show_inline_lookup_window(
-    _center: bool,
-    to_mouse_position: bool,
-    set_focus: bool,
-) -> tauri::WebviewWindow {
+/// What a show of the popup is about.
+enum InlineContent {
+    /// A selection to look up, next to its anchor.
+    Text(String, Option<LookupAnchor>),
+    /// The full window's lookup (a `LookupHandoff` as JSON), where the
+    /// popup's window is.
+    Handoff(String),
+}
+
+fn show_inline_lookup_window(content: InlineContent) {
     let window = get_inline_lookup_window();
-    let keep_position =
-        window.is_visible().unwrap_or(false) && INLINE_PINNED.load(Ordering::Acquire);
-    let placement = if to_mouse_position && !keep_position {
-        place_inline_lookup_window(&window)
-    } else {
-        None
+    let (text, handoff, placed, in_place) = match content {
+        InlineContent::Text(text, anchor) => {
+            // Pinned and on screen, it takes the next selection where it is.
+            let in_place =
+                window.is_visible().unwrap_or(false) && INLINE_PINNED.load(Ordering::Acquire);
+            let placed = if in_place {
+                None
+            } else {
+                place_inline_lookup_window(&window, anchor)
+            };
+            (Some(text), None, placed, in_place)
+        }
+        InlineContent::Handoff(handoff) => {
+            if let Ok(mut spot) = INLINE_SPOT.lock() {
+                *spot = None;
+            }
+            (None, Some(handoff), None, false)
+        }
     };
-    let in_place = to_mouse_position && keep_position;
-    let show_seq = INLINE_SHOW_SEQ.fetch_add(1, Ordering::AcqRel) + 1;
-    set_webview_visibility(&window, true);
-    let _ = window.set_always_on_top(true);
-    window.show().unwrap();
-    nudge_webview_visibility(&window);
-    if set_focus {
-        let _ = window.set_focus();
-    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let height = window
+        .inner_size()
+        .map(|size| size.height as f64 / scale)
+        .unwrap_or(INLINE_SKELETON_HEIGHT);
+    let (placement, max_height) = match placed {
+        Some((placement, max_height)) => {
+            let max_height = max_height as f64 / placement.scale;
+            (Some(placement), max_height)
+        }
+        None => {
+            let monitor = get_current_monitor();
+            let cap = inline_height_cap(monitor.work_area().size.height as i32);
+            (None, cap as f64 / monitor.scale_factor())
+        }
+    };
     let payload = InlineShownPayload {
-        show_seq,
+        show_seq: INLINE_SHOW_SEQ.fetch_add(1, Ordering::AcqRel) + 1,
         placement,
+        height,
+        max_height,
         in_place,
         source_editable: SOURCE_EDITABLE.load(Ordering::Acquire),
         motion_speed: crate::config::motion_speed(),
+        text,
+        handoff,
     };
-    // The first show creates the window: its page is still loading and
+    // The first show can create the window: its page is still loading and
     // misses the event, so it asks for this on load.
     if let Ok(mut last) = LAST_INLINE_SHOWN.lock() {
         *last = Some(payload.clone());
     }
+    set_webview_visibility(&window, true);
+    let _ = window.set_always_on_top(true);
+    window.show().unwrap();
+    nudge_webview_visibility(&window);
+    let _ = window.set_focus();
     if let Some(handle) = APP_HANDLE.get() {
         let _ = handle.emit_to(INLINE_LOOKUP_WIN_NAME, "inline-lookup-shown", payload);
     }
-    window
 }
 
 /// Shows `text` in the compact popup. Shared by the orb, the selection
@@ -1771,14 +1875,7 @@ pub fn open_compact_lookup(text: String) {
 
 /// Like `open_compact_lookup`, keeping the popup clear of `anchor`.
 pub fn open_compact_lookup_at(text: String, anchor: Option<LookupAnchor>) {
-    if let Ok(mut pending) = PENDING_ANCHOR.lock() {
-        *pending = anchor;
-    }
-    // Deliver the text first: the popup is already showing the new source
-    // and its skeleton by the time it becomes visible.
-    utils::send_text(text);
-    let window = show_inline_lookup_window(false, true, true);
-    let _ = window.set_focus();
+    show_inline_lookup_window(InlineContent::Text(text, anchor));
 }
 
 /// Shows `text` in the compact popup, or in the full window when the user
@@ -1825,24 +1922,57 @@ pub async fn dismiss_inline_lookup_window(show_seq: u32) {
     close_inline_lookup_window();
 }
 
-/// Moves and resizes the popup atomically, in physical pixels.
+/// Makes the popup `height` logical pixels tall. The edge next to the
+/// selection stays where it is; a popup the user has moved grows downwards
+/// and is kept on screen. Returns whether it grows upwards.
 #[tauri::command]
 #[specta::specta]
-pub fn set_inline_lookup_bounds(x: i32, y: i32, width: u32, height: u32) {
-    if let Some(window) = APP_HANDLE
+pub fn fit_inline_lookup(height: f64) -> bool {
+    /// Physical pixels of rounding that do not count as the user's move.
+    const SLACK: i32 = 3;
+    let Some(window) = APP_HANDLE
         .get()
         .and_then(|handle| handle.get_webview_window(INLINE_LOOKUP_WIN_NAME))
-    {
-        set_window_bounds(&window, x, y, width as i32, height as i32);
+    else {
+        return false;
+    };
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else {
+        return false;
+    };
+    let (width, current) = (size.width as i32, size.height as i32);
+    let height = (height * window.scale_factor().unwrap_or(1.0)).ceil() as i32;
+    let spot = INLINE_SPOT.lock().ok().and_then(|mut spot| {
+        *spot = spot.filter(|spot| {
+            let edge = if spot.above { pos.y + current } else { pos.y };
+            (edge - spot.edge).abs() <= SLACK
+        });
+        *spot
+    });
+    let y = match spot {
+        Some(spot) if spot.above => spot.edge - height,
+        Some(_) => pos.y,
+        None => match window.current_monitor() {
+            Ok(Some(monitor)) => {
+                let work = monitor.work_area();
+                let bottom = work.position.y + work.size.height as i32;
+                pos.y.min(bottom - height).max(work.position.y)
+            }
+            _ => pos.y,
+        },
+    };
+    if y != pos.y || height != current {
+        set_window_bounds(&window, pos.x, y, width, height);
     }
+    spot.is_some_and(|spot| spot.above)
 }
 
 /// Back from the full window to the popup: it returns where it was before
 /// it was expanded, or else to the full window's corner - not to the
-/// button that was clicked.
+/// button that was clicked. `handoff` is what the full window shows (a
+/// `LookupHandoff` as JSON), for the popup to go on with.
 #[tauri::command]
 #[specta::specta]
-pub async fn show_inline_lookup_window_command() {
+pub async fn show_inline_lookup_window_command(handoff: String) {
     let window = get_inline_lookup_window();
     let remembered = LAST_INLINE_BOUNDS.lock().ok().and_then(|mut b| b.take());
     let bounds = remembered.or_else(|| {
@@ -1868,15 +1998,16 @@ pub async fn show_inline_lookup_window_command() {
         let y = y.clamp(wy, (wy + wh - height).max(wy));
         set_window_bounds(&window, x, y, width, height);
     }
-    show_inline_lookup_window(false, false, true);
+    show_inline_lookup_window(InlineContent::Handoff(handoff));
 }
 
 /// From the popup to the full window, which opens where the popup's card
-/// was (unless the user fixed its position). The popup's place is kept for
-/// the way back.
+/// was (unless the user fixed its position) and takes over its lookup
+/// (`handoff`: a `LookupHandoff` as JSON). The popup's place is kept for the
+/// way back.
 #[tauri::command]
 #[specta::specta]
-pub async fn expand_inline_lookup() {
+pub async fn expand_inline_lookup(handoff: String) {
     let Some(handle) = APP_HANDLE.get() else {
         return;
     };
@@ -1899,6 +2030,7 @@ pub async fn expand_inline_lookup() {
         .and_then(|c| c.restore_previous_position)
         .unwrap_or(false);
     let window = get_translator_window(false, false, false);
+    let _ = handle.emit_to(TRANSLATOR_WIN_NAME, "lookup-handoff", handoff);
     if let (false, Some((x, y))) = (restore_previous_position, card_origin) {
         if let Ok(size) = window.outer_size() {
             let monitor = get_current_monitor();
@@ -2372,10 +2504,49 @@ pub async fn hide_writing_indicator() {
 
 #[cfg(test)]
 mod tests {
-    use super::webview_failure_is_recoverable;
+    use super::{webview_failure_is_recoverable, InlineSpot};
 
     const CONFLICT: &str = "runtime error: failed to create webview: WebView2 error: WindowsError(Error { code: HRESULT(0x80010108), message: \"...\" })";
     const NOT_FOUND: &str = "runtime error: failed to create webview: WebView2 error: WindowsError(Error { code: HRESULT(0x80070002), message: \"...\" })";
+
+    /// A 1000px tall screen on which 300px are enough to read.
+    fn spot(top: i32, bottom: i32) -> InlineSpot {
+        InlineSpot::beside((top, bottom), 10, 300, (0, 1000))
+    }
+
+    #[test]
+    fn the_popup_opens_below_where_there_is_room_to_read() {
+        let expected = InlineSpot {
+            above: false,
+            edge: 130,
+            room: 870,
+        };
+        assert_eq!(spot(100, 120), expected);
+        // Even when there is more room above.
+        assert!(!spot(660, 680).above);
+    }
+
+    #[test]
+    fn near_the_bottom_it_opens_above_and_grows_upwards() {
+        let expected = InlineSpot {
+            above: true,
+            edge: 890,
+            room: 890,
+        };
+        assert_eq!(spot(900, 920), expected);
+    }
+
+    #[test]
+    fn next_to_a_selection_as_tall_as_the_screen_it_keeps_room_to_read() {
+        for (top, bottom) in [(0, 1000), (-500, 1500), (100, 980), (20, 900)] {
+            let spot = spot(top, bottom);
+            assert!(spot.room >= 300, "{spot:?}");
+            assert!((0..=1000).contains(&spot.edge), "{spot:?}");
+        }
+        // And on a screen that is shorter than that, all of it.
+        let tiny = InlineSpot::beside((50, 70), 10, 300, (0, 200));
+        assert_eq!((tiny.edge, tiny.room), (0, 200));
+    }
 
     #[test]
     fn a_version_conflict_is_recoverable_even_at_launch() {

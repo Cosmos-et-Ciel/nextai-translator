@@ -14,6 +14,8 @@ export interface IMessageRequest {
     commandPrompt: string
     modelOverride?: string
     thinkingBudget?: number
+    /** Turns the model's thinking on or off for this request; the setting decides when absent. */
+    thinking?: boolean
     onMessage: (message: { content: string; role: string; isFullText?: boolean }) => Promise<void>
     /** Streamed reasoning ("thinking") text, for models that expose it. */
     onReasoning?: (content: string) => void
@@ -28,6 +30,8 @@ export interface IEngine {
     isLocal(): boolean
     supportCustomModel(): boolean
     getModel(): Promise<string>
+    /** Whether `model` thinks before it answers, and can be told not to. */
+    canSkipThinking(model: string): Promise<boolean>
     listModels(apiKey: string | undefined): Promise<IModel[]>
     sendMessage(req: IMessageRequest): Promise<void>
 }

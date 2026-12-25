@@ -112,7 +112,9 @@ function fallback(text: string, refined: boolean) {
     return Array.from({ length: Math.min(sentences, 60) }, (_, i) => `${base}第 ${i + 1} 句。`).join('')
 }
 
-function answerFor(prompt: string, reasoned: boolean, settings: ModelSettings): string {
+function answerFor(request: string, reasoned: boolean, settings: ModelSettings): string {
+    // The second step of a lookup carries the quick answer to check after the text.
+    const prompt = request.split('<draft>')[0]
     if (prompt.includes('summarize this text')) return SUMMARY
     if (prompt.includes('explain the grammar')) return ANALYSIS
     if (prompt.includes('edit the following sentences')) return POLISHED

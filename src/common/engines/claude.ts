@@ -21,6 +21,10 @@ export class Claude extends AbstractEngine {
         return settings.claudeAPIModel
     }
 
+    async canSkipThinking(model: string): Promise<boolean> {
+        return !isAdaptiveThinkingOnly(model)
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     async listModels(apiKey_: string | undefined): Promise<IModel[]> {
         return Promise.resolve([

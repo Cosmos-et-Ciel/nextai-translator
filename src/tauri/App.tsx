@@ -1,30 +1,28 @@
 /* eslint-disable camelcase */
+import { type ComponentType, lazy, Suspense } from 'react'
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { TranslatorWindow } from './windows/TranslatorWindow'
-import { SettingsWindow } from './windows/SettingsWindow'
-import { ActionManagerWindow } from './windows/ActionManagerWindow'
-import { ThumbWindow } from './windows/ThumbWindow'
-import { UpdaterWindow } from './windows/UpdaterWindow'
-import { ScreenshotWindow } from './windows/ScreenshotWindow'
-import { HistoryWindow } from './windows/HistoryWindow'
-import { InlineLookupWindow } from './windows/InlineLookupWindow'
-import { QuickTranslatorWindow } from './windows/QuickTranslatorWindow'
-import { WritingIndicatorWindow } from './windows/WritingIndicatorWindow'
 
-const windowsMap: Record<string, typeof TranslatorWindow> = {
-    translator: TranslatorWindow,
-    action_manager: ActionManagerWindow,
-    settings: SettingsWindow,
-    thumb: ThumbWindow,
-    updater: UpdaterWindow,
-    screenshot: ScreenshotWindow,
-    history: HistoryWindow,
-    inline_lookup: InlineLookupWindow,
-    quick_translator: QuickTranslatorWindow,
-    writing_indicator: WritingIndicatorWindow,
+// Each window loads only its own code: the popup and the orb do not pay for
+// the full translator and the settings.
+const windows: Record<string, () => Promise<ComponentType>> = {
+    translator: async () => (await import('./windows/TranslatorWindow')).TranslatorWindow,
+    action_manager: async () => (await import('./windows/ActionManagerWindow')).ActionManagerWindow,
+    settings: async () => (await import('./windows/SettingsWindow')).SettingsWindow,
+    thumb: async () => (await import('./windows/ThumbWindow')).ThumbWindow,
+    updater: async () => (await import('./windows/UpdaterWindow')).UpdaterWindow,
+    screenshot: async () => (await import('./windows/ScreenshotWindow')).ScreenshotWindow,
+    history: async () => (await import('./windows/HistoryWindow')).HistoryWindow,
+    inline_lookup: async () => (await import('./windows/InlineLookupWindow')).InlineLookupWindow,
+    quick_translator: async () => (await import('./windows/QuickTranslatorWindow')).QuickTranslatorWindow,
+    writing_indicator: async () => (await import('./windows/WritingIndicatorWindow')).WritingIndicatorWindow,
 }
 
+const Window = lazy(async () => ({ default: await windows[WebviewWindow.getCurrent().label]() }))
+
 export function App() {
-    const appWindow = WebviewWindow.getCurrent()
-    return <>{windowsMap[appWindow.label]()}</>
+    return (
+        <Suspense fallback={null}>
+            <Window />
+        </Suspense>
+    )
 }

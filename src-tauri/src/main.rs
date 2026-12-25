@@ -42,12 +42,12 @@ use crate::lang::detect_lang;
 use crate::ocr::{cut_image, finish_ocr, screenshot, start_ocr};
 use crate::tts::synthesize_local_tts;
 use crate::windows::{
-    dismiss_inline_lookup_window, expand_inline_lookup, get_inline_lookup_shown, get_system_accent,
-    get_translator_window_always_on_top,
-    get_writing_indicator_pending_lang, hide_inline_lookup_window, hide_quick_translator_window,
-    hide_translator_window, hide_writing_indicator, recover_webview_visibility,
-    set_inline_lookup_bounds, set_inline_lookup_pinned, show_action_manager_window, show_history_window,
-    show_inline_lookup_window_command, show_quick_translator_window_command,
+    dismiss_inline_lookup_window, expand_inline_lookup, fit_inline_lookup, get_inline_lookup_shown,
+    get_system_accent, get_translator_window_always_on_top, get_writing_indicator_pending_lang,
+    hide_inline_lookup_window, hide_quick_translator_window, hide_translator_window,
+    hide_writing_indicator, recover_webview_visibility, set_inline_lookup_pinned,
+    show_action_manager_window, show_history_window, show_inline_lookup_window_command,
+    show_quick_translator_window_command, show_settings_window_command,
     show_translator_window_command, show_translator_window_with_selected_text_command,
     show_updater_window, show_writing_indicator, TRANSLATOR_WIN_NAME,
 };
@@ -227,6 +227,7 @@ fn main() {
             show_translator_window_with_selected_text_command,
             show_action_manager_window,
             show_history_window,
+            show_settings_window_command,
             show_updater_window,
             get_translator_window_always_on_top,
             fetch_stream,
@@ -244,7 +245,7 @@ fn main() {
             hide_translator_window,
             hide_inline_lookup_window,
             dismiss_inline_lookup_window,
-            set_inline_lookup_bounds,
+            fit_inline_lookup,
             set_inline_lookup_pinned,
             show_inline_lookup_window_command,
             expand_inline_lookup,
@@ -333,6 +334,13 @@ fn main() {
                 let _ = windows::get_quick_translator_window();
                 let _ = windows::get_writing_indicator_window();
             }
+            // The popup's page takes a moment to load: have it ready before the
+            // first lookup, once the launch itself is over.
+            #[cfg(target_os = "windows")]
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                windows::prepare_inline_lookup_window();
+            });
             if silently {
                 // create translator window
                 let window = get_translator_window(false, false, false);

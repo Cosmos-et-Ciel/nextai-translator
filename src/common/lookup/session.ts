@@ -1,0 +1,768 @@
+import type { Action } from '../internal-services/db'
+import type { IHistoryInternalService } from '../internal-services/history'
+import type { IVocabularyInternalService } from '../internal-services/vocabulary'
+import type { LangCode } from '../lang'
+import type { TranslateMode, TranslateQuery } from '../translate'
+import type { ISettings } from '../types'
+import { beginPerfTrace, finishPerfTrace } from '../perf'
+import { guessLang, isWord, needsDetection, targetLangFor } from './direction'
+import { classifyInlineError } from './errors'
+import { countChars, isLongText } from './longText'
+import { renderFormatOf } from './renderFormat'
+import { type LookupResult, ResultCache, sameSource } from './results'
+import { judgeRefinement } from './versions'
+
+export interface LookupError {
+    message: string
+    /** The HTTP status of the failed request, when there was one. */
+    status?: number
+}
+
+/**
+ * The second, thinking pass over a quick answer.
+ *
+ * - `running`: the model is checking the draft on screen.
+ * - `confirmed`: it found nothing to correct.
+ * - `applied`: the corrected version replaced the draft.
+ * - `offered`: it is ready, but reads like another text (or the draft is
+ *   already in use), so the reader decides.
+ * - `failed`: the check did not finish; the draft stands.
+ */
+export interface Refinement {
+    status: 'running' | 'confirmed' | 'applied' | 'offered' | 'failed'
+    draft: string
+    refined?: string
+    showing: 'draft' | 'refined'
+}
+
+/** Everything the popup shows about one lookup. */
+export interface LookupState {
+    source: string
+    /** A built-in action's mode, or a custom action's id. */
+    mode: string
+    sourceLang?: LangCode
+    targetLang?: LangCode
+    provider: string
+    /** `renderFormatOf` the action: only 'markdown' is rendered as Markdown. */
+    renderFormat?: string
+    text: string
+    /** A dictionary entry for a single word. */
+    isWordMode: boolean
+    /** The answer is on its way or still coming in. */
+    isLoading: boolean
+    /** The user stopped the answer; what is on screen is a part of it. */
+    isStopped: boolean
+    /** The model stopped at its length limit. */
+    isCut: boolean
+    error?: LookupError
+    /** The model's reasoning, timed by the wall clock. */
+    thinking?: { startedAt: number; endedAt?: number; text: string }
+    refinement?: Refinement
+    /** A long selection, waiting for the user before it is sent. */
+    heldChars?: number
+    /** When the one automatic retry after a rate limit starts. */
+    retryAt?: number
+    /** Word mode: the word is in the vocabulary. */
+    isCollected: boolean
+}
+
+/** A lookup handed over between the popup and the full window. */
+export interface LookupHandoff {
+    source: string
+    mode: string
+    sourceLang?: LangCode
+    targetLang?: LangCode
+    /** The finished answer; empty when there is none yet. */
+    text: string
+    isWordMode: boolean
+    /** No answer yet, and the other window should ask for it. */
+    run: boolean
+}
+
+export interface LookupDeps {
+    getSettings(): Promise<ISettings>
+    getActions(): Promise<Action[]>
+    getModel(action: Action, settings: ISettings): Promise<string>
+    /** Thinking is on for this action, and its model can also answer without. */
+    canSkipThinking(action: Action, settings: ISettings): Promise<boolean>
+    detectLang(text: string): Promise<LangCode>
+    translate(query: TranslateQuery): Promise<void>
+    history: Pick<IHistoryInternalService, 'create' | 'update'>
+    vocabulary: Pick<IVocabularyInternalService, 'getItem' | 'putItem' | 'deleteItem'>
+    /** The reader has text selected in the popup right now. */
+    isReaderBusy?(): boolean
+}
+
+/** What the settings and actions say, read once per lookup. */
+interface Context {
+    settings: ISettings
+    actions: Action[]
+}
+
+interface Run {
+    source: string
+    mode: string
+    /** Nobody chose the mode: the default one applies, whatever it is by now. */
+    isDefaultMode: boolean
+    controller: AbortController
+    /** Ask again even if the answer is known. */
+    fresh: boolean
+    /** The user agreed to send a long selection. */
+    confirmed: boolean
+}
+
+interface Plan extends Context {
+    action: Action
+    from: LangCode
+    to: LangCode
+    key: string
+}
+
+interface Answer {
+    text: string
+    isWordMode: boolean
+    /** The model reasoned before it answered. */
+    isThoughtOut: boolean
+    reason: string
+    error?: LookupError
+}
+
+/** Streamed text reaches the screen at once, then at most this often. */
+const TEXT_INTERVAL_MS = 50
+const REASONING_INTERVAL_MS = 150
+/** Finish reasons that mean "complete"; the other engines' names for it included. */
+const COMPLETE = ['stop', 'eos', 'end_turn', 'STOP']
+const CUT = ['length', 'max_tokens']
+
+const BLANK = {
+    provider: '',
+    renderFormat: undefined,
+    text: '',
+    isWordMode: false,
+    isLoading: false,
+    isStopped: false,
+    isCut: false,
+    error: undefined,
+    thinking: undefined,
+    refinement: undefined,
+    heldChars: undefined,
+    retryAt: undefined,
+    isCollected: false,
+} satisfies Partial<LookupState>
+
+/** Calls `apply` at once, then at most every `interval` ms, ending with the latest value. */
+function paced<T>(apply: (value: T) => void, interval: number) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let waiting: { value: T } | undefined
+    const tick = () => {
+        timer = undefined
+        if (!waiting) return
+        const { value } = waiting
+        waiting = undefined
+        timer = setTimeout(tick, interval)
+        apply(value)
+    }
+    return {
+        push(value: T) {
+            waiting = { value }
+            if (timer === undefined) tick()
+        },
+        /** Shows what is still waiting, or drops it. */
+        end(show: boolean) {
+            clearTimeout(timer)
+            timer = undefined
+            const last = waiting
+            waiting = undefined
+            if (show && last) apply(last.value)
+        },
+    }
+}
+
+/** The action the popup falls back on when the database has none for a mode. */
+function builtinAction(mode: string): Action {
+    const now = Date.now().toString()
+    return { idx: 0, name: mode, mode: mode as TranslateMode, createdAt: now, updatedAt: now }
+}
+
+/**
+ * One popup's lookups: takes a text, decides the direction, asks the model,
+ * and keeps the state the popup shows. It knows nothing about windows or
+ * React; `subscribe` and `getState` plug into `useSyncExternalStore`.
+ *
+ * With thinking on, the first answer is asked for without it, so it starts
+ * at once; the thinking model then checks that draft (`Refinement`).
+ */
+export class LookupSession {
+    private state: LookupState = { ...BLANK, source: '', mode: 'translate' }
+    private readonly listeners = new Set<() => void>()
+    private readonly cache = new ResultCache()
+    /** What the cached answers were made with; other settings void them. */
+    private cacheContext = ''
+    private context?: Context
+    private defaultMode = 'translate'
+    private run?: Run
+    /** A target language the user picked in the popup, for this text only. */
+    private picked?: LangCode
+    /** The language of the text, once something settled it. */
+    private known?: { source: string; lang: LangCode }
+    private isOpen = false
+    /** The reader copied or pasted the answer: it no longer changes by itself. */
+    private isUsed = false
+    private retryTimer?: ReturnType<typeof setTimeout>
+    private readonly autoRetried = new Set<string>()
+    /** Models that turned out to refuse a request without thinking. */
+    private readonly alwaysThinking = new Set<string>()
+    private historyEntry?: { key: string; id: Promise<number | undefined> }
+
+    constructor(private readonly deps: LookupDeps) {
+        void this.loadContext().catch(() => undefined)
+    }
+
+    getState = (): LookupState => this.state
+
+    subscribe = (listener: () => void) => {
+        this.listeners.add(listener)
+        return () => {
+            this.listeners.delete(listener)
+        }
+    }
+
+    // ---- What the user does ----
+
+    /**
+     * A new selection. It starts in the default mode and direction again,
+     * unless the popup is pinned (`keepChoices`): then the user is working
+     * through one text after another.
+     */
+    open(source: string, { keepChoices = false } = {}) {
+        const mode = keepChoices ? this.state.mode : this.defaultMode
+        const isSame = sameSource(source, this.state.source) && mode === this.state.mode
+        const wasPicked = this.picked !== undefined
+        this.isOpen = true
+        if (!sameSource(source, this.state.source)) this.autoRetried.clear()
+        if (!keepChoices) this.picked = undefined
+        // Reopened on an answer that is still coming in: let it.
+        if (isSame && this.state.isLoading && (keepChoices || !wasPicked)) return
+        this.context = undefined
+        this.start(source, mode, { isDefaultMode: !keepChoices })
+    }
+
+    setMode(mode: string) {
+        if (mode === this.state.mode) return
+        this.start(this.state.source, mode)
+    }
+
+    setTargetLang(lang: LangCode) {
+        if (lang === this.state.targetLang) return
+        this.picked = lang
+        this.start(this.state.source, this.state.mode)
+    }
+
+    retry() {
+        this.start(this.state.source, this.state.mode, { fresh: true, confirmed: true })
+    }
+
+    /** Sends a long selection that was held back. */
+    confirmLong() {
+        this.start(this.state.source, this.state.mode, { confirmed: true })
+    }
+
+    /** Stops the answer and keeps what is there. */
+    stop() {
+        if (!this.state.isLoading) return
+        this.end()
+        this.set({ isLoading: false, isStopped: true, thinking: this.endedThinking() })
+    }
+
+    cancelRetry() {
+        clearTimeout(this.retryTimer)
+        this.retryTimer = undefined
+        if (this.state.retryAt !== undefined) this.set({ retryAt: undefined })
+    }
+
+    /** Switches between the quick answer and the checked one. */
+    showVersion(version: 'draft' | 'refined') {
+        const { refinement } = this.state
+        if (!refinement?.refined || refinement.showing === version) return
+        const status = version === 'refined' && refinement.status === 'offered' ? 'applied' : refinement.status
+        this.set({
+            text: version === 'draft' ? refinement.draft : refinement.refined,
+            refinement: { ...refinement, status, showing: version },
+        })
+    }
+
+    /** The reader took the answer (copied it, pasted it over the source). */
+    markUsed() {
+        this.isUsed = true
+    }
+
+    async toggleCollected() {
+        const { source, text, isWordMode, isCollected } = this.state
+        const word = source.trim()
+        if (!isWordMode || !word) return
+        this.set({ isCollected: !isCollected })
+        try {
+            if (isCollected) await this.deps.vocabulary.deleteItem(word)
+            else await this.collect(word, text)
+        } catch (error) {
+            console.error('Failed to update the vocabulary', error)
+            if (this.state.source === source) this.set({ isCollected })
+        }
+    }
+
+    /**
+     * The popup closed. The answer still finishes (it is paid for, and the
+     * history keeps it); a check nobody waits for does not.
+     */
+    close() {
+        this.isOpen = false
+        this.cancelRetry()
+        if (this.state.refinement?.status === 'running') {
+            this.end()
+            this.set({ refinement: undefined, thinking: undefined })
+        }
+    }
+
+    // ---- To and from the full window ----
+
+    handOver(): LookupHandoff {
+        const { source, mode, sourceLang, targetLang, text, isWordMode, isLoading } = this.state
+        return { source, mode, sourceLang, targetLang, text: isLoading ? '' : text, isWordMode, run: isLoading }
+    }
+
+    takeOver(handoff: LookupHandoff) {
+        const { source, mode, sourceLang, targetLang, text, isWordMode } = handoff
+        this.isOpen = true
+        this.picked = targetLang
+        if (sourceLang) this.known = { source, lang: sourceLang }
+        if (!text && source.trim()) {
+            this.context = undefined
+            this.start(source, mode)
+            return
+        }
+        this.end()
+        this.isUsed = false
+        this.set({ ...BLANK, source, mode, sourceLang, targetLang, text, isWordMode })
+        void this.loadContext()
+            .then(({ settings, actions }) => {
+                if (this.state.source !== source || this.state.mode !== mode) return
+                const action = this.actionFor(mode, actions)
+                this.set({
+                    provider: action.provider ?? settings.provider,
+                    renderFormat: renderFormatOf(action),
+                })
+            })
+            .catch(() => undefined)
+    }
+
+    // ---- One run ----
+
+    private set(patch: Partial<LookupState>) {
+        this.state = { ...this.state, ...patch }
+        this.listeners.forEach((listener) => listener())
+    }
+
+    /** Aborts whatever is under way. */
+    private end() {
+        this.run?.controller.abort()
+        this.run = undefined
+        clearTimeout(this.retryTimer)
+        this.retryTimer = undefined
+    }
+
+    private start(
+        source: string,
+        mode: string,
+        { fresh = false, confirmed = false, isDefaultMode = false }: Partial<Run> = {}
+    ) {
+        this.end()
+        if (!source.trim()) return
+        const run: Run = { source, mode, fresh, confirmed, isDefaultMode, controller: new AbortController() }
+        this.run = run
+        this.isUsed = false
+        const isSameText = sameSource(source, this.state.source)
+        this.set({
+            ...BLANK,
+            source,
+            mode,
+            sourceLang: isSameText ? this.state.sourceLang : undefined,
+            targetLang: isSameText ? this.state.targetLang : undefined,
+            isLoading: true,
+        })
+        // An answer that is already known shows at once, without a frame of skeleton.
+        if (this.context && this.known?.source === source) {
+            const plan = this.plan(run, this.context, this.known.lang)
+            const known = fresh ? undefined : this.cache.get(plan.key)
+            if (known) {
+                this.showKnown(run, plan, known)
+                return
+            }
+        }
+        this.answer(run).catch((error: Error | undefined) => {
+            if (run !== this.run) return
+            this.set({ isLoading: false, error: { message: String(error?.message ?? error) } })
+        })
+    }
+
+    private async loadContext(): Promise<Context> {
+        const [settings, actions] = await Promise.all([this.deps.getSettings(), this.deps.getActions()])
+        const defaultMode = settings.defaultTranslateMode as string | undefined
+        this.defaultMode = defaultMode && defaultMode !== 'nop' ? defaultMode : 'translate'
+        // Other answers are to be expected from other settings - but not from
+        // another window width.
+        const cacheContext = JSON.stringify([{ ...settings, inlineLookupWidth: undefined }, actions])
+        if (cacheContext !== this.cacheContext) {
+            this.cacheContext = cacheContext
+            this.cache.clear()
+        }
+        return { settings, actions }
+    }
+
+    private actionFor(mode: string, actions: Action[]): Action {
+        return actions.find((it) => it.mode === mode || String(it.id) === mode) ?? builtinAction(mode)
+    }
+
+    private plan({ source, mode }: Run, context: Context, from: LangCode): Plan {
+        const to = targetLangFor(mode, from, this.picked, context.settings)
+        return {
+            ...context,
+            action: this.actionFor(mode, context.actions),
+            from,
+            to,
+            key: ResultCache.key(source, mode, to),
+        }
+    }
+
+    /** The language to name in the request, waiting for a detector only if it matters. */
+    private async resolveLanguage(run: Run, settings: ISettings): Promise<LangCode> {
+        const { source, mode } = run
+        if (this.known?.source === source) return this.known.lang
+        const detected = this.deps.detectLang(source).then((lang) => {
+            if (this.state.source === source) {
+                this.known = { source, lang }
+                this.set({ sourceLang: lang })
+            }
+            return lang
+        })
+        if (needsDetection(source, mode, this.picked, settings)) return detected
+        detected.catch(() => undefined)
+        return guessLang(source)
+    }
+
+    private async answer(run: Run): Promise<void> {
+        const { source } = run
+        const isCurrent = () => run === this.run
+        const trace = beginPerfTrace('popup', { mode: run.mode, chars: source.length })
+        const finish = (reason: string) => {
+            finishPerfTrace(reason, { trace })
+        }
+
+        const context = this.context ?? (await this.loadContext())
+        if (!isCurrent()) return finish('superseded')
+        this.context = context
+        if (run.isDefaultMode && run.mode !== this.defaultMode) {
+            run.mode = this.defaultMode
+            this.set({ mode: run.mode })
+        }
+        const { settings } = context
+        const from = await this.resolveLanguage(run, settings)
+        if (!isCurrent()) return finish('superseded')
+        const plan = this.plan(run, context, from)
+        const { action } = plan
+        const provider = action.provider ?? settings.provider
+        this.set({ targetLang: plan.to, provider, renderFormat: renderFormatOf(action) })
+
+        const known = run.fresh ? undefined : this.cache.get(plan.key)
+        if (known) {
+            this.showKnown(run, plan, known)
+            return finish('known')
+        }
+        if (!run.confirmed && isLongText(source)) {
+            this.run = undefined
+            this.set({ isLoading: false, heldChars: countChars(source.trim()) })
+            return finish('held')
+        }
+
+        const model = await this.deps.getModel(action, settings).catch(() => '')
+        const isEntry = action.mode === 'translate' && isWord(source, from)
+        const isDraft = await this.wantsDraft(plan, `${provider}/${model}`)
+        if (!isCurrent()) return finish('superseded')
+
+        const text = paced(
+            (partial: Answer) => this.set({ text: partial.text, isWordMode: partial.isWordMode }),
+            TEXT_INTERVAL_MS
+        )
+        const reasoning = paced((content: string) => {
+            const { thinking } = this.state
+            if (thinking) this.set({ thinking: { ...thinking, text: content } })
+        }, REASONING_INTERVAL_MS)
+        const answer = await this.ask(
+            run,
+            plan,
+            { thinking: isDraft ? false : undefined },
+            {
+                onText: (partial) => {
+                    if (this.state.thinking && !this.state.thinking.endedAt) {
+                        this.set({ thinking: this.endedThinking() })
+                    }
+                    text.push(partial)
+                },
+                onReasoning: (content) => {
+                    if (!this.state.thinking) this.set({ thinking: { startedAt: Date.now(), text: '' } })
+                    reasoning.push(content)
+                },
+            }
+        )
+        text.end(false)
+        reasoning.end(isCurrent())
+        finish(answer.error ? 'error' : answer.reason)
+        if (!isCurrent()) return
+
+        // This model thinks whatever it is told, or refuses to go without.
+        const isRefused = answer.error?.status === 400 && !answer.text
+        if (isDraft && (isRefused || answer.isThoughtOut)) this.alwaysThinking.add(`${provider}/${model}`)
+        if (isDraft && isRefused) return this.answer(run)
+        if (answer.error) {
+            this.fail(run, answer)
+            return
+        }
+        const { thinking } = this.state
+        const result: LookupResult = {
+            text: answer.text,
+            isWordMode: answer.isWordMode,
+            isCut: CUT.includes(answer.reason),
+            thinking: thinking && {
+                ms: (thinking.endedAt ?? Date.now()) - thinking.startedAt,
+                text: thinking.text,
+            },
+        }
+        this.cache.put(plan.key, result)
+        this.set({
+            isLoading: false,
+            text: result.text,
+            isWordMode: result.isWordMode,
+            isCut: Boolean(result.isCut),
+            thinking: this.endedThinking(),
+        })
+        void this.keepHistory(plan, result, model)
+        if (result.isWordMode) void this.meetWord(run, plan, result.text)
+        if (isDraft && !isEntry && !result.isCut && !answer.isThoughtOut) await this.refine(run, plan, result, model)
+    }
+
+    /** Whether to answer without thinking first, and have the thinking model check it. */
+    private async wantsDraft({ action, settings }: Plan, model: string): Promise<boolean> {
+        if (settings.draftFirst === false || this.alwaysThinking.has(model)) return false
+        return await this.deps.canSkipThinking(action, settings).catch(() => false)
+    }
+
+    /** Sends one request and gathers its answer; an abort resolves, too. */
+    private async ask(
+        run: Run,
+        { action, from, to }: Plan,
+        options: { thinking?: boolean; draft?: string },
+        on: { onText?: (answer: Answer) => void; onReasoning?: (content: string) => void }
+    ): Promise<Answer> {
+        const { signal } = run.controller
+        const answer: Answer = { text: '', isWordMode: false, isThoughtOut: false, reason: 'closed' }
+        let status: number | undefined
+        let reasoning = ''
+        await new Promise<void>((resolve) => {
+            const settle = (reason: string) => {
+                answer.reason = reason
+                resolve()
+            }
+            const fail = (message: string) => {
+                answer.error = { message, status }
+            }
+            this.deps
+                .translate({
+                    ...options,
+                    action,
+                    signal,
+                    text: run.source,
+                    detectFrom: from,
+                    detectTo: to,
+                    onStatusCode: (code) => {
+                        if (code >= 400) status = code
+                    },
+                    onReasoning: (content) => {
+                        if (signal.aborted || !content || answer.text) return
+                        answer.isThoughtOut = true
+                        reasoning += content
+                        on.onReasoning?.(reasoning)
+                    },
+                    onMessage: async ({ content, isWordMode, isFullText }) => {
+                        if (signal.aborted || !content) return
+                        answer.text = isFullText ? content : answer.text + content
+                        answer.isWordMode = isWordMode
+                        on.onText?.({ ...answer })
+                    },
+                    onFinish: settle,
+                    onError: fail,
+                })
+                .then(
+                    () => settle(answer.reason),
+                    (error: Error | undefined) => {
+                        if (!signal.aborted) fail(String(error?.message ?? error))
+                        settle(signal.aborted ? 'aborted' : 'error')
+                    }
+                )
+        })
+        if (answer.error || signal.aborted) return answer
+        if (![...COMPLETE, ...CUT, 'closed'].includes(answer.reason)) {
+            answer.error = { message: `finish_reason: ${answer.reason}`, status }
+        } else if (!answer.text.trim()) {
+            answer.error = { message: 'The model returned an empty answer', status }
+        }
+        return answer
+    }
+
+    private endedThinking() {
+        const { thinking } = this.state
+        return thinking && { ...thinking, endedAt: thinking.endedAt ?? Date.now() }
+    }
+
+    private fail(run: Run, { text, isWordMode, error }: Answer) {
+        this.run = undefined
+        this.set({ isLoading: false, text, isWordMode, error, thinking: this.endedThinking() })
+        if (!error || text || !this.isOpen) return
+        const online = typeof navigator === 'undefined' || navigator.onLine !== false
+        const { kind, retryAfterSec } = classifyInlineError(error.message, { status: error.status, online })
+        const key = `${run.mode}\u0000${run.source}`
+        if (kind !== 'rate' || !retryAfterSec || this.autoRetried.has(key)) return
+        this.autoRetried.add(key)
+        this.set({ retryAt: Date.now() + retryAfterSec * 1000 })
+        this.retryTimer = setTimeout(() => this.retry(), retryAfterSec * 1000)
+    }
+
+    private showKnown(run: Run, plan: Plan, result: LookupResult) {
+        const { action, settings, to } = plan
+        const { refinement, thinking } = result
+        this.set({
+            targetLang: to,
+            provider: action.provider ?? settings.provider,
+            renderFormat: renderFormatOf(action),
+            isLoading: false,
+            text: result.text,
+            isWordMode: result.isWordMode,
+            isCut: Boolean(result.isCut),
+            thinking: thinking && { startedAt: 0, endedAt: thinking.ms, text: thinking.text },
+            refinement: refinement && {
+                status: refinement.verdict,
+                draft: refinement.draft,
+                refined: refinement.refined,
+                showing: result.text === refinement.draft ? 'draft' : 'refined',
+            },
+        })
+        if (result.isWordMode) {
+            void this.meetWord(run, plan, result.text)
+            return
+        }
+        // The popup closed before the check was done; there is time now.
+        if (refinement || result.isCut) return
+        void (async () => {
+            const provider = action.provider ?? settings.provider
+            const model = await this.deps.getModel(action, settings).catch(() => '')
+            const isDraft = !thinking && (await this.wantsDraft(plan, `${provider}/${model}`))
+            if (run === this.run && isDraft) await this.refine(run, plan, result, model)
+        })()
+    }
+
+    // ---- The second pass ----
+
+    private async refine(run: Run, plan: Plan, result: LookupResult, model: string) {
+        if (!this.isOpen || run !== this.run) return
+        const draft = result.text
+        const startedAt = Date.now()
+        this.set({
+            thinking: { startedAt, text: '' },
+            refinement: { status: 'running', draft, showing: 'draft' },
+        })
+        const trace = beginPerfTrace('refine', { mode: run.mode, chars: run.source.length })
+        const reasoning = paced((text: string) => this.set({ thinking: { startedAt, text } }), REASONING_INTERVAL_MS)
+        const answer = await this.ask(run, plan, { draft }, { onReasoning: reasoning.push })
+        finishPerfTrace(answer.error ? 'error' : answer.reason, { trace })
+        reasoning.end(run === this.run)
+        if (run !== this.run) return
+
+        const thinking = this.endedThinking()
+        if (answer.error || CUT.includes(answer.reason)) {
+            console.warn('The check of the quick answer failed', answer.error?.message ?? answer.reason)
+            this.set({ thinking, refinement: { status: 'failed', draft, showing: 'draft' } })
+            return
+        }
+        const refined = answer.text.replace(/^\s*<draft>|<\/draft>\s*$/g, '').trim()
+        const verdict = judgeRefinement(draft, refined)
+        // An answer that is in use does not change under the reader's hands.
+        const isBusy = this.isUsed || Boolean(this.deps.isReaderBusy?.())
+        const status = verdict === 'applied' && isBusy ? 'offered' : verdict
+        const text = status === 'applied' ? refined : draft
+        this.set({
+            thinking,
+            text,
+            refinement: { status, draft, refined, showing: status === 'applied' ? 'refined' : 'draft' },
+        })
+        this.cache.put(plan.key, {
+            ...result,
+            text,
+            thinking: { ms: Date.now() - startedAt, text: thinking?.text ?? '' },
+            refinement: { verdict: status, draft, refined },
+        })
+        if (status === 'applied') void this.keepHistory(plan, { ...result, text }, model)
+    }
+
+    // ---- What outlives the popup ----
+
+    private async keepHistory(plan: Plan, { text, isWordMode }: LookupResult, engineModel: string) {
+        const { action, settings, from, to, key } = plan
+        const { source, sourceLang } = this.state
+        try {
+            if (this.historyEntry?.key === key) {
+                const id = await this.historyEntry.id
+                if (id !== undefined) await this.deps.history.update(id, { translatedText: text })
+                return
+            }
+            const created = this.deps.history.create({
+                text: source,
+                translatedText: text,
+                sourceLang: sourceLang ?? from,
+                targetLang: to,
+                actionId: action.id,
+                actionName: action.name,
+                actionMode: action.mode,
+                provider: action.provider ?? settings.provider,
+                engineModel,
+                wordMode: isWordMode,
+            })
+            this.historyEntry = { key, id: created.then((item) => item.id) }
+            await this.historyEntry.id
+        } catch (error) {
+            console.error('Failed to keep the lookup in the history', error)
+        }
+    }
+
+    /** Counts another look at a collected word, or collects it if the user wants all of them. */
+    private async meetWord(run: Run, { settings }: Plan, entry: string) {
+        const word = run.source.trim()
+        try {
+            const item = await this.deps.vocabulary.getItem(word)
+            if (item) await this.deps.vocabulary.putItem({ ...item, reviewCount: item.reviewCount + 1 })
+            else if (settings.autoCollect) await this.collect(word, entry)
+            if (run === this.run && (item || settings.autoCollect)) this.set({ isCollected: true })
+        } catch (error) {
+            console.error('Failed to read the vocabulary', error)
+        }
+    }
+
+    private async collect(word: string, entry: string) {
+        const now = Date.now().toString()
+        await this.deps.vocabulary.putItem({
+            word,
+            reviewCount: 1,
+            // The entry without its first line, which is the word itself.
+            description: entry.slice(word.length + 1),
+            updatedAt: now,
+            createdAt: now,
+        })
+    }
+}

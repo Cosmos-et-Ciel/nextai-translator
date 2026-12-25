@@ -99,6 +99,7 @@ const fields = {
     ollamaCustomModelName: 'string',
     ollamaModelLifetimeInMemory: 'string',
     thinkingEnabled: 'boolean',
+    draftFirst: 'boolean',
     groqAPIURL: 'string',
     groqAPIURLPath: 'string',
     groqAPIModel: 'string',

@@ -9,11 +9,12 @@ vi.mock('../utils', () => ({
     getSettings: vi.fn(),
 }))
 
-async function sendMessage(modelOverride?: string) {
+async function sendMessage(modelOverride?: string, thinking?: boolean) {
     await new DeepSeek().sendMessage({
         rolePrompt: 'You are a translator',
         commandPrompt: 'Translate hello to Chinese',
         modelOverride,
+        thinking,
         onMessage: vi.fn(),
         onError: vi.fn(),
         onFinished: vi.fn(),
@@ -54,6 +55,17 @@ describe('DeepSeek', () => {
             thinking: { type },
             messages: [{ role: 'user', content: 'You are a translator\n\nTranslate hello to Chinese' }],
         })
+    })
+
+    it('lets a request overrule the thinking setting', async () => {
+        vi.mocked(getSettings).mockResolvedValue({
+            deepSeekAPIKey: 'test-api-key',
+            deepSeekAPIModel: 'deepseek-flash',
+            thinkingEnabled: true,
+        } as never)
+
+        expect((await sendMessage(undefined, false)).thinking).toEqual({ type: 'disabled' })
+        expect(await new DeepSeek().canSkipThinking()).toBe(true)
     })
 
     it('preserves the per-action model override when disabling thinking', async () => {

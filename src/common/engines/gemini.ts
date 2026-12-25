@@ -176,6 +176,12 @@ export class Gemini extends AbstractEngine {
         return settings.geminiAPIModel
     }
 
+    async canSkipThinking(model: string): Promise<boolean> {
+        const capabilityThinking = (await getGeminiModelCapabilities())?.[model]?.thinking
+        const config = resolveGeminiThinkingConfig(model, false, capabilityThinking)
+        return config?.thinkingBudget === 0 || config?.thinkingLevel === 'minimal'
+    }
+
     async sendMessage(req: IMessageRequest): Promise<void> {
         const settings = await getSettings()
         const apiKey = settings.geminiAPIKey
@@ -196,7 +202,11 @@ export class Gemini extends AbstractEngine {
         // cache is missing, e.g. for manually typed model names.
         // See: https://ai.google.dev/gemini-api/docs/thinking
         const capabilityThinking = (await getGeminiModelCapabilities())?.[model]?.thinking
-        const thinkingConfig = resolveGeminiThinkingConfig(model, settings.thinkingEnabled, capabilityThinking)
+        const thinkingConfig = resolveGeminiThinkingConfig(
+            model,
+            req.thinking ?? settings.thinkingEnabled,
+            capabilityThinking
+        )
 
         const body = {
             contents: [

@@ -130,6 +130,8 @@ export interface ISettings {
     ollamaCustomModelName: string
     ollamaModelLifetimeInMemory: string
     thinkingEnabled: boolean
+    /** The popup answers without thinking first, then has the thinking model check that. Default on. */
+    draftFirst?: boolean
     groqAPIURL: string
     groqAPIURLPath: string
     groqAPIModel: string

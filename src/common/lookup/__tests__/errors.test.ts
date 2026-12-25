@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { classifyInlineError, parseRetryAfterSec } from '../inlineErrors'
+import { classifyInlineError, parseRetryAfterSec } from '../errors'
 
 describe('classifyInlineError', () => {
     it('sends key problems to the settings', () => {

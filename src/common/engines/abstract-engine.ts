@@ -10,6 +10,10 @@ export abstract class AbstractEngine implements IEngine {
     supportCustomModel() {
         return false
     }
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    async canSkipThinking(_model: string): Promise<boolean> {
+        return false
+    }
     abstract getModel(): Promise<string>
     abstract listModels(apiKey: string | undefined): Promise<IModel[]>
     abstract sendMessage(req: IMessageRequest): Promise<void>

@@ -7,10 +7,10 @@ import { answer, type ModelSettings } from './model'
 
 export const DECORATED = {
     translator: { title: 'NextAI Translator', width: 620, height: 700 },
-    settings: { title: 'Settings', width: 620, height: 700 },
+    settings: { title: 'Settings', width: 660, height: 800 },
     // eslint-disable-next-line camelcase
     action_manager: { title: 'Action Manager', width: 700, height: 600 },
-    history: { title: 'History', width: 760, height: 600 },
+    history: { title: 'History', width: 760, height: 720 },
     updater: { title: 'Updater', width: 500, height: 420 },
 } as const
 
@@ -45,7 +45,7 @@ interface Listener {
 const TITLE_BAR = 32
 const THUMB = 72
 const ORB = 32
-const POPUP = { min: 340, max: 580, initial: 412, skeleton: 236 }
+const POPUP = { min: 340, max: 760, initial: 420, skeleton: 236, reading: 380 }
 
 const ACCENT = {
     light3: '#99ebff',
@@ -93,6 +93,8 @@ export class PreviewHost {
     private focused: string | null = null
     private showSeq = 0
     private lastShown: object | null = null
+    /** The popup's edge next to the selection, until the user moves it. */
+    private spot: { above: boolean; edge: number } | null = null
     private pinned = false
     private lastBounds: [number, number, number, number] | null = null
     private pendingFile = ''
@@ -357,54 +359,74 @@ export class PreviewHost {
             this.emit('change-text', text)
             return
         }
-        this.emit('change-text', text)
-        this.showPopup(anchor)
+        this.showPopup({ text, anchor })
     }
 
     private placePopup(anchor: Anchor) {
         const { scale } = this
         const px = (value: number) => Math.round(value * scale)
+        const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
         const win = this.ensure('inline_lookup')
         const work = this.work()
-        const width = Math.min(Math.max(win.width, px(POPUP.min)), px(POPUP.max))
+        const width = clamp(win.width, px(POPUP.min), px(POPUP.max))
         const height = px(POPUP.skeleton)
-        const gap = px(6)
-        const clamp = (value: number, max: number) => Math.min(Math.max(value, 0), Math.max(max, 0))
-        const x = clamp(anchor.x - px(24), work.width - width)
-        const below = anchor.bottom + gap + height <= work.height
-        const y = below ? anchor.bottom + gap : clamp(anchor.top - gap - height, work.height - height)
+        const gap = px(2)
+        const reading = Math.min(px(POPUP.reading), work.height)
+        const below = work.height - (anchor.bottom + gap)
+        const room = anchor.top - gap
+        const above = below < reading && below < room
+        const edge = above
+            ? clamp(anchor.top - gap, reading, work.height)
+            : clamp(anchor.bottom + gap, 0, work.height - reading)
+        const x = clamp(anchor.x - px(28), 0, Math.max(work.width - width, 0))
         this.lastBounds = null
-        this.setBounds('inline_lookup', { x, y, width, height })
-        const [originX, originY] = anchor.origin ?? [anchor.x, below ? anchor.bottom : anchor.top]
+        this.setBounds('inline_lookup', { x, y: above ? edge - height : edge, width, height })
+        this.spot = { above, edge }
+        const [originX, originY] = anchor.origin ?? [anchor.x, above ? anchor.top : anchor.bottom]
         return {
-            placement: below ? 'below' : 'above',
-            originX: Math.round(originX - x),
-            originY: Math.round(below ? originY - y : originY - (y + height)),
-            anchorX: anchor.x,
-            anchorTop: anchor.top,
-            anchorBottom: anchor.bottom,
-            gap,
-            workX: work.x,
-            workY: work.y,
-            workWidth: work.width,
-            workHeight: work.height,
-            scale,
+            placement: {
+                placement: above ? 'above' : 'below',
+                originX: Math.round(originX - x),
+                originY: Math.round(originY - edge),
+                scale,
+            },
+            maxHeight: Math.min(above ? edge : work.height - edge, Math.round(work.height * 0.75)) / scale,
         }
     }
 
-    showPopup(anchor?: Anchor) {
+    private showPopup(content: { text: string; anchor: Anchor } | { handoff: string }) {
         const win = this.ensure('inline_lookup')
-        const inPlace = Boolean(anchor) && win.visible && this.pinned
-        const placement = anchor && !inPlace ? this.placePopup(anchor) : null
+        const inPlace = 'text' in content && win.visible && this.pinned
+        const placed = 'text' in content && !inPlace ? this.placePopup(content.anchor) : null
+        if ('handoff' in content) this.spot = null
         this.lastShown = {
             showSeq: ++this.showSeq,
-            placement,
+            placement: placed?.placement ?? null,
+            height: win.height / this.scale,
+            maxHeight: placed?.maxHeight ?? (this.work().height * 0.75) / this.scale,
             inPlace,
             sourceEditable: this.sourceEditable,
             motionSpeed: this.motionSpeed,
+            text: 'text' in content ? content.text : null,
+            handoff: 'handoff' in content ? content.handoff : null,
         }
         this.show('inline_lookup')
         this.emit('inline-lookup-shown', this.lastShown, 'inline_lookup')
+    }
+
+    private fitPopup(logicalHeight: number) {
+        const win = this.ensure('inline_lookup')
+        const height = Math.ceil(logicalHeight * this.scale)
+        const { spot } = this
+        const edge = spot?.above ? win.y + win.height : win.y
+        if (spot && Math.abs(edge - spot.edge) > 3) this.spot = null
+        const y = !this.spot
+            ? Math.max(Math.min(win.y, this.work().height - height), 0)
+            : this.spot.above
+            ? this.spot.edge - height
+            : win.y
+        this.setBounds('inline_lookup', { y, height })
+        return Boolean(this.spot?.above)
     }
 
     private closePopup() {
@@ -436,9 +458,8 @@ export class PreviewHost {
                 return this.windows.get('inline_lookup')?.visible && this.lastShown
                     ? JSON.stringify(this.lastShown)
                     : ''
-            case 'set_inline_lookup_bounds':
-                this.setBounds('inline_lookup', { x: args.x, y: args.y, width: args.width, height: args.height })
-                return null
+            case 'fit_inline_lookup':
+                return this.fitPopup(args.height)
             case 'set_inline_lookup_pinned':
                 this.pinned = Boolean(args.pinned)
                 return null
@@ -453,12 +474,13 @@ export class PreviewHost {
                 this.lastBounds = [popup.x, popup.y, popup.width, popup.height]
                 const work = this.work()
                 const full = this.ensure('translator')
-                const pad = Math.round(12 * this.scale)
+                const pad = Math.round(16 * this.scale)
                 const bar = Math.round(TITLE_BAR * this.scale)
                 this.setBounds('translator', {
                     x: Math.min(popup.x + pad, Math.max(0, work.width - full.width)),
                     y: Math.min(popup.y + pad, Math.max(0, work.height - full.height - bar)),
                 })
+                this.emit('lookup-handoff', args.handoff, 'translator')
                 this.show('translator')
                 return null
             }
@@ -467,7 +489,7 @@ export class PreviewHost {
                     const [x, y, width, height] = this.lastBounds
                     this.setBounds('inline_lookup', { x, y, width, height })
                 }
-                this.showPopup()
+                this.showPopup({ handoff: args.handoff })
                 return null
             }
             case 'replace_source_text':
@@ -482,6 +504,9 @@ export class PreviewHost {
                 return null
             case 'hide_translator_window':
                 this.hide('translator')
+                return null
+            case 'show_settings_window_command':
+                this.show('settings')
                 return null
             case 'show_history_window':
                 this.show('history')

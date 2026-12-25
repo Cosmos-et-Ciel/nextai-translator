@@ -195,3 +195,9 @@ describe('Claude', () => {
         finishPerfTrace('test', { silent: true })
     })
 })
+
+describe('Claude.canSkipThinking', () => {
+    it.each(MODEL_LIST)('%s, adaptive thinking only: %s', async (model, adaptiveOnly) => {
+        expect(await new Claude().canSkipThinking(model)).toBe(!adaptiveOnly)
+    })
+})

@@ -53,6 +53,11 @@ export class Ollama extends AbstractOpenAI {
         return true
     }
 
+    // A quick answer first means two requests, and both would run on this computer.
+    async canSkipThinking(): Promise<boolean> {
+        return false
+    }
+
     async getAPIModel(): Promise<string> {
         const settings = await getSettings()
         if (settings.ollamaAPIModel === CUSTOM_MODEL_ID) {

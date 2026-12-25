@@ -184,6 +184,16 @@ export abstract class AbstractOpenAI extends AbstractEngine {
         return /^gpt-(?:5\.[1-9]|[6-9](?:$|[.-]))/.test(model.toLowerCase())
     }
 
+    async canSkipThinking(model: string): Promise<boolean> {
+        return this.supportsReasoningEffortNone(model)
+    }
+
+    /** The request fields that turn thinking on or off for `model`. */
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    protected thinkingParams(model: string, enabled: boolean): Record<string, any> {
+        return !enabled && this.supportsReasoningEffortNone(model) ? { reasoning_effort: 'none' } : {}
+    }
+
     async sendMessage(req: IMessageRequest): Promise<void> {
         const apiURL = await this.getAPIURL()
         const apiURLPath = await this.getAPIURLPath()
@@ -195,9 +205,7 @@ export abstract class AbstractOpenAI extends AbstractEngine {
         const isChatAPI = await this.isChatAPI()
         const body = await this.getBaseRequestBody(model)
         const settings = await getSettings()
-        if (!settings.thinkingEnabled && this.supportsReasoningEffortNone(model)) {
-            body['reasoning_effort'] = 'none'
-        }
+        Object.assign(body, this.thinkingParams(model, req.thinking ?? settings.thinkingEnabled))
         if (useResponsesAPI) {
             if (body.reasoning_effort !== undefined) {
                 body['reasoning'] = {

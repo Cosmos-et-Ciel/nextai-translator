@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { INLINE_LONG_TEXT_CHARS, countChars, formatCharCount, isLongText } from '../inlineLongText'
+import { INLINE_LONG_TEXT_CHARS, countChars, formatCharCount, isLongText } from '../longText'
 
 describe('inline long text', () => {
     it('counts code points, not UTF-16 units', () => {

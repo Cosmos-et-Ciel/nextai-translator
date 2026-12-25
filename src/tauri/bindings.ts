@@ -24,6 +24,9 @@ export const commands = {
     async showHistoryWindow(): Promise<void> {
         await TAURI_INVOKE('show_history_window')
     },
+    async showSettingsWindowCommand(): Promise<void> {
+        await TAURI_INVOKE('show_settings_window_command')
+    },
     async showUpdaterWindow(): Promise<void> {
         await TAURI_INVOKE('show_updater_window')
     },
@@ -90,10 +93,12 @@ export const commands = {
         await TAURI_INVOKE('dismiss_inline_lookup_window', { showSeq })
     },
     /**
-     * Moves and resizes the popup atomically, in physical pixels.
+     * Makes the popup `height` logical pixels tall. The edge next to the
+     * selection stays where it is; a popup the user has moved grows downwards
+     * and is kept on screen. Returns whether it grows upwards.
      */
-    async setInlineLookupBounds(x: number, y: number, width: number, height: number): Promise<void> {
-        await TAURI_INVOKE('set_inline_lookup_bounds', { x, y, width, height })
+    async fitInlineLookup(height: number): Promise<boolean> {
+        return await TAURI_INVOKE('fit_inline_lookup', { height })
     },
     /**
      * Pins the popup (it stays open when it loses the focus) or unpins it.
@@ -101,8 +106,12 @@ export const commands = {
     async setInlineLookupPinned(pinned: boolean): Promise<void> {
         await TAURI_INVOKE('set_inline_lookup_pinned', { pinned })
     },
-    async showInlineLookupWindowCommand(): Promise<void> {
-        await TAURI_INVOKE('show_inline_lookup_window_command')
+    /**
+     * Back from the full window to the popup, with the lookup it shows
+     * (`handoff`: a `LookupHandoff` as JSON).
+     */
+    async showInlineLookupWindowCommand(handoff: string): Promise<void> {
+        await TAURI_INVOKE('show_inline_lookup_window_command', { handoff })
     },
     /**
      * The popup's latest show as JSON, empty when it is hidden.
@@ -111,11 +120,12 @@ export const commands = {
         return await TAURI_INVOKE('get_inline_lookup_shown')
     },
     /**
-     * Opens the full translator where the popup is, remembering the popup's
-     * place for the way back.
+     * From the popup to the full window, which opens where the popup is and
+     * takes over its lookup (`handoff`: a `LookupHandoff` as JSON). The
+     * popup's place is kept for the way back.
      */
-    async expandInlineLookup(): Promise<void> {
-        await TAURI_INVOKE('expand_inline_lookup')
+    async expandInlineLookup(handoff: string): Promise<void> {
+        await TAURI_INVOKE('expand_inline_lookup', { handoff })
     },
     /**
      * Pastes `text` over the selection in the app it came from, then puts the

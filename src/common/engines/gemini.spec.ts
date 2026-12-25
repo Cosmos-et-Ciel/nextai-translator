@@ -313,3 +313,15 @@ describe('Gemini.sendMessage stream', () => {
         expect(onError).not.toHaveBeenCalled()
     })
 })
+
+describe('Gemini.canSkipThinking', () => {
+    it.each([
+        ['gemini-2.5-flash', true],
+        ['gemini-3-flash-preview', true],
+        ['gemini-2.5-pro', false],
+        ['gemini-3-pro-preview', false],
+        ['gemini-4-flash', false],
+    ])('%s: %s', async (model, expected) => {
+        expect(await new Gemini().canSkipThinking(model)).toBe(expected)
+    })
+})

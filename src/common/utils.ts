@@ -257,6 +257,7 @@ export async function getSettings(): Promise<ISettings> {
     if (settings.thinkingEnabled === undefined || settings.thinkingEnabled === null) {
         settings.thinkingEnabled = false
     }
+    settings.draftFirst = settings.draftFirst ?? true
     return settings
 }
 

@@ -132,7 +132,9 @@ export default function InnerContainer({ children, reference, compact }: Props) 
                 ref={draggableRef}
                 className={styles.container}
                 id={popupCardInnerContainerId}
-                style={compact ? { minWidth: 'auto', minHeight: 'auto', resize: 'none' } : undefined}
+                style={
+                    compact ? { minWidth: 'auto', minHeight: 'auto', resize: 'none', borderRadius: '16px' } : undefined
+                }
             >
                 {children}
             </div>
