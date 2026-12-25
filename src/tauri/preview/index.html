@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-Hans">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>NextAI Translator · 预览台</title>
+        <style>
+            :root {
+                --desk: #e9edf3;
+                --page: #ffffff;
+                --ink: #1b1b1b;
+                --quiet: #5d6470;
+                --line: rgba(0, 0, 0, 0.1);
+                font:
+                    13px/1.6 'Segoe UI Variable Text',
+                    'Segoe UI',
+                    'Microsoft YaHei UI',
+                    sans-serif;
+                color: var(--ink);
+            }
+            :root.dark {
+                --desk: #14171c;
+                --page: #1f2329;
+                --ink: #e8eaed;
+                --quiet: #9aa3b0;
+                --line: rgba(255, 255, 255, 0.12);
+            }
+            body {
+                margin: 0;
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) 232px;
+                height: 100vh;
+                background: var(--desk);
+            }
+            #desk {
+                position: relative;
+                overflow: hidden;
+            }
+            #page {
+                position: absolute;
+                inset: 28px 28px auto;
+                max-width: 720px;
+                padding: 20px 28px 28px;
+                background: var(--page);
+                border: 1px solid var(--line);
+                border-radius: 8px;
+            }
+            #page p {
+                margin: 0 0 14px;
+                font-size: 15px;
+                line-height: 1.75;
+                white-space: pre-wrap;
+            }
+            .window {
+                position: absolute;
+                visibility: hidden;
+                pointer-events: none;
+            }
+            .window.shown {
+                visibility: visible;
+                pointer-events: auto;
+            }
+            .window iframe {
+                width: 100%;
+                height: 100%;
+                border: 0;
+                display: block;
+                background: transparent;
+            }
+            .window.decorated {
+                display: flex;
+                flex-direction: column;
+                border-radius: 8px;
+                overflow: hidden;
+                border: 1px solid var(--line);
+                box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
+                background: var(--page);
+            }
+            .window.decorated iframe {
+                flex: 1;
+                min-height: 0;
+            }
+            .window[data-label='thumb'] {
+                pointer-events: none;
+            }
+            .title-bar {
+                height: 32px;
+                flex: none;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                padding-left: 12px;
+                font-size: 12px;
+                user-select: none;
+            }
+            .title-bar button {
+                width: 46px;
+                height: 32px;
+                border: 0;
+                background: none;
+                color: inherit;
+            }
+            #panel {
+                border-left: 1px solid var(--line);
+                background: var(--page);
+                padding: 14px;
+                overflow: auto;
+                font-size: 12px;
+            }
+            #panel label {
+                display: grid;
+                grid-template-columns: 64px minmax(0, 1fr);
+                align-items: center;
+                gap: 8px;
+                margin-bottom: 8px;
+                color: var(--quiet);
+            }
+            #panel select,
+            #panel input,
+            #panel button {
+                font: inherit;
+                color: var(--ink);
+                background: transparent;
+                border: 1px solid var(--line);
+                border-radius: 4px;
+                padding: 3px 6px;
+                min-width: 0;
+            }
+            #panel option {
+                color: #1b1b1b;
+            }
+            #panel .buttons {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 6px;
+                margin: 4px 0 14px;
+            }
+            #log {
+                margin: 0;
+                padding: 0;
+                list-style: none;
+                color: var(--quiet);
+                font:
+                    11px/1.5 'Cascadia Mono',
+                    Consolas,
+                    monospace;
+                overflow-wrap: anywhere;
+            }
+            #log li {
+                padding: 3px 0;
+                border-top: 1px solid var(--line);
+            }
+        </style>
+    </head>
+    <body>
+        <div id="desk"><div id="page"></div></div>
+        <div id="panel">
+            <div id="controls"></div>
+            <div class="buttons" id="windows"></div>
+            <ul id="log"></ul>
+        </div>
+        <script type="module" src="./stage.ts"></script>
+    </body>
+</html>
