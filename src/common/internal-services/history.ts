@@ -14,6 +14,7 @@ export interface CreateHistoryItem {
     engineModel?: string
     favorite?: boolean
     wordMode?: boolean
+    renderFormat?: string
     tokenCount?: number
 }
 

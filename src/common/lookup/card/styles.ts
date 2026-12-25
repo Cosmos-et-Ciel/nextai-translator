@@ -80,37 +80,10 @@ export const useCardStyles = createUseStyles({
         to: { clipPath: 'inset(0 calc(100% - 28px) 0 0 round 10px)', opacity: 0 },
     },
 
-    // ---- The card ----
-
-    'viewport': {
-        display: 'flex',
-        flexDirection: 'column',
-        // The desktop popup fills its window; in a page the card has its own size.
-        width: 'var(--nt-viewport-width, auto)',
-        height: 'var(--nt-viewport-height, auto)',
-    },
-    'frame': {
-        boxSizing: 'border-box',
-        width: '100%',
-        flexShrink: 0,
-        padding: 'var(--nt-frame, 0)',
-    },
-    'card': {
-        'boxSizing': 'border-box',
-        'position': 'relative',
-        'display': 'flex',
-        'flexDirection': 'column',
-        'minWidth': 272,
-        'maxHeight': 'calc(var(--nt-max-height, 640px) - 2 * var(--nt-frame, 0px))',
-        'overflow': 'hidden',
-        'borderRadius': 16,
-        'border': '1px solid var(--nt-line)',
-        'background': 'var(--nt-card)',
-        'boxShadow': 'var(--nt-card-shadow)',
+    // What everything in a window has in common; for its outermost element.
+    'surface': {
         'color': 'var(--nt-text)',
         'fontFamily': FONT_STACK,
-        'transformOrigin': 'top left',
-        'animation': `$enter 240ms ${EASE_OUT}`,
         '-webkit-font-smoothing': 'antialiased',
         '& button': {
             boxSizing: 'border-box',
@@ -141,6 +114,37 @@ export const useCardStyles = createUseStyles({
                 transitionDuration: '1ms !important',
             },
         },
+    },
+
+    // ---- The card ----
+
+    'viewport': {
+        display: 'flex',
+        flexDirection: 'column',
+        // The desktop popup fills its window; in a page the card has its own size.
+        width: 'var(--nt-viewport-width, auto)',
+        height: 'var(--nt-viewport-height, auto)',
+    },
+    'frame': {
+        boxSizing: 'border-box',
+        width: '100%',
+        flexShrink: 0,
+        padding: 'var(--nt-frame, 0)',
+    },
+    'card': {
+        boxSizing: 'border-box',
+        position: 'relative',
+        display: 'flex',
+        flexDirection: 'column',
+        minWidth: 272,
+        maxHeight: 'calc(var(--nt-max-height, 640px) - 2 * var(--nt-frame, 0px))',
+        overflow: 'hidden',
+        borderRadius: 16,
+        border: '1px solid var(--nt-line)',
+        background: 'var(--nt-card)',
+        boxShadow: 'var(--nt-card-shadow)',
+        transformOrigin: 'top left',
+        animation: `$enter 240ms ${EASE_OUT}`,
     },
     // The entrance from the orb and the dissolve run as Web Animations.
     'cardRevealing': {
@@ -509,6 +513,13 @@ export const useCardStyles = createUseStyles({
         },
         '&&&:hover': { opacity: 0.9 },
     },
+    'actionDanger': {
+        '&&&, &&&:hover': {
+            color: '#ffffff',
+            background: '#c42b1c',
+        },
+        '&&&:hover': { opacity: 0.9 },
+    },
     'actionQuiet': {
         '&&&': {
             marginLeft: 'auto',
@@ -564,9 +575,7 @@ export const useCardStyles = createUseStyles({
         color: 'var(--nt-text-3)',
     },
     'languages': {
-        display: 'grid',
-        // One row in all but the narrowest popup, where a second one lines up below.
-        gridTemplateColumns: 'repeat(auto-fit, minmax(37px, 1fr))',
+        display: 'flex',
         gap: 2,
         padding: 3,
         borderRadius: 10,
@@ -574,14 +583,27 @@ export const useCardStyles = createUseStyles({
     },
     'language': {
         '&&': {
+            flex: '1 1 auto',
+            minWidth: 0,
             height: 26,
+            overflow: 'hidden',
             borderRadius: 7.5,
             fontSize: 12.5,
+            letterSpacing: '-0.02em',
             whiteSpace: 'nowrap',
+            textOverflow: 'ellipsis',
             color: 'var(--nt-text-2)',
             transition: 'background 140ms ease, color 140ms ease',
         },
         '&&:hover': { color: 'var(--nt-text-strong)', background: 'var(--nt-fill-hover)' },
+    },
+    'languageMore': {
+        '&&&': {
+            flex: '0 0 22px',
+            display: 'inline-grid',
+            placeItems: 'center',
+            color: 'var(--nt-text-3)',
+        },
     },
     'languageOn': {
         '&&&, &&&:hover': {
@@ -590,6 +612,59 @@ export const useCardStyles = createUseStyles({
             background: 'var(--nt-thumb)',
             boxShadow: 'var(--nt-thumb-shadow)',
         },
+    },
+
+    // In use because it suits the text, not because it was picked.
+    'languageInUse': {
+        '&&&': { fontWeight: 600, color: 'var(--nt-accent-text)' },
+    },
+    'allLanguages': {
+        paddingTop: 6,
+    },
+    'search': {
+        'boxSizing': 'border-box',
+        'width': '100%',
+        'height': 30,
+        'padding': '0 11px',
+        'border': '1px solid transparent',
+        'borderRadius': 9,
+        'outline': 'none',
+        'font': 'inherit',
+        'fontSize': 12.5,
+        'color': 'var(--nt-text)',
+        'background': 'var(--nt-fill)',
+        'transition': 'border-color 140ms ease, background 140ms ease',
+        '&::placeholder': { color: 'var(--nt-text-3)', opacity: 1 },
+        '&:focus': { borderColor: 'var(--nt-focus)', background: 'var(--nt-surface)' },
+    },
+    'languageList': {
+        display: 'flex',
+        flexWrap: 'wrap',
+        alignContent: 'flex-start',
+        gap: 2,
+        height: 'min(148px, calc(var(--nt-max-height, 640px) * 0.3))',
+        marginTop: 5,
+        overflowY: 'auto',
+        overscrollBehavior: 'contain',
+        scrollbarWidth: 'thin',
+        scrollbarColor: 'var(--nt-line-strong) transparent',
+    },
+    'languageItem': {
+        '&&': {
+            height: 25,
+            padding: '0 8px',
+            borderRadius: 7.5,
+            fontSize: 12.5,
+            whiteSpace: 'nowrap',
+            color: 'var(--nt-text-2)',
+            transition: 'background 140ms ease, color 140ms ease',
+        },
+        '&&:hover': { color: 'var(--nt-text-strong)', background: 'var(--nt-fill-hover)' },
+    },
+    'languageNone': {
+        padding: '4px 8px',
+        fontSize: 12.5,
+        color: 'var(--nt-text-3)',
     },
 
     // ---- A segmented switch: the modes, and the two versions ----

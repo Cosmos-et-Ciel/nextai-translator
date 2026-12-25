@@ -23,7 +23,7 @@ import {
 } from '../lang'
 import { translate, TranslateMode } from '../translate'
 import { Select, Value, Option } from 'baseui-sd/select'
-import { RxCross2, RxEnter, RxExitFullScreen, RxReload, RxStop } from 'react-icons/rx'
+import { RxCross2, RxEnter, RxReload, RxStop } from 'react-icons/rx'
 import { LuStar, LuStarOff } from 'react-icons/lu'
 import { clsx } from 'clsx'
 import { Button } from 'baseui-sd/button'
@@ -68,8 +68,6 @@ import { actionService } from '../services/action'
 import { historyService } from '../services/history'
 import { ActionManager } from './ActionManager'
 import { TranslationHistory } from './TranslationHistory'
-import { guessLang, targetLangFor } from '../lookup/direction'
-import { continueInPopup, useLookupHandoff } from '../lookup/handoff'
 import { GrMoreVertical } from 'react-icons/gr'
 import { StatefulPopover } from 'baseui-sd/popover'
 import { StatefulMenu } from 'baseui-sd/menu'
@@ -1305,6 +1303,24 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         isWordModeRef.current = isWordMode
     }, [isWordMode])
     const [errorMessage, setErrorMessage] = useState('')
+    // Emit streaming translation to inline lookup window (desktop only). A request is over once it
+    // has stopped loading, with or without text: one that fails or answers nothing must stop the
+    // popup's spinner too, and the popup shows the error, since the main window is hidden (#1938).
+    const inlineLookupLoadedRef = useRef(false)
+    useEffect(() => {
+        if (!isDesktopApp()) return
+        if (isLoading) {
+            inlineLookupLoadedRef.current = true
+        }
+        const done = !isLoading && (inlineLookupLoadedRef.current || translatedText !== '' || errorMessage !== '')
+        if (done) {
+            // The next request starts fresh: a render between two requests is not an end.
+            inlineLookupLoadedRef.current = false
+        }
+        import('@tauri-apps/api/event').then(({ emitTo }) => {
+            emitTo('inline_lookup', 'translated-text-chunk', { text: translatedText, done, error: errorMessage })
+        })
+    }, [translatedText, isLoading, errorMessage])
     const startLoading = useCallback(() => {
         setIsLoading(true)
     }, [])
@@ -1912,45 +1928,6 @@ function InnerTranslator(props: IInnerTranslatorProps) {
         applyNavEntry(navStackRef.current[navIndexRef.current])
         syncNavCan()
     }, [applyNavEntry, syncNavCan])
-
-    // The popup, expanded into this window: one more view to come back from.
-    useLookupHandoff(({ source, mode, sourceLang, targetLang, text, isWordMode, run }) => {
-        const action = actions?.find((action) => action.mode === mode || String(action.id) === mode)
-        const from = sourceLang ?? guessLang(source)
-        const automatic = targetLangFor(mode, from, undefined, settings)
-        const entry: INavigationEntry = {
-            text: source,
-            translatedText: text,
-            isWordMode,
-            sourceLang: from,
-            targetLang: targetLang ?? automatic,
-            actionId: action?.id,
-            actionMode: action?.mode,
-        }
-        if (entry.targetLang !== automatic) {
-            stopAutomaticallyChangeTargetLang.current = true
-        }
-        navStackRef.current.splice(navIndexRef.current + 1, Infinity, entry)
-        navIndexRef.current = navStackRef.current.length - 1
-        applyNavEntry(entry)
-        syncNavCan()
-        // A long text nobody has sent yet: the user starts it here.
-        if (!run && !text) {
-            skipNextTranslateRef.current = true
-        }
-    })
-
-    const handleContinueInPopup = () => {
-        continueInPopup({
-            source: editableText,
-            mode: activateAction?.mode ?? String(activateAction?.id ?? 'translate'),
-            sourceLang,
-            targetLang,
-            text: isLoading ? '' : translatedText,
-            isWordMode,
-            run: isLoading || !translatedText,
-        }).catch(console.error)
-    }
 
     const goBackRef = useRef(goBack)
     const goForwardRef = useRef(goForward)
@@ -2655,13 +2632,6 @@ function InnerTranslator(props: IInnerTranslatorProps) {
                                 )
                             })}
                         </div>
-                        {isDesktopApp() && editableText.trim() && (
-                            <Tooltip content={t('Minimize to floating popup')} placement='bottom'>
-                                <div className={styles.popupCardHeaderMoreActionsBtn} onClick={handleContinueInPopup}>
-                                    <RxExitFullScreen />
-                                </div>
-                            </Tooltip>
-                        )}
                         {props.showSettingsIcon && (
                             <div className={styles.popupCardHeaderMoreActionsContainer}>
                                 <StatefulPopover

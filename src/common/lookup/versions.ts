@@ -30,11 +30,16 @@ const SHORT = 30
 const MAX_EDITS = 1200
 
 const CJK = '\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}\\p{Script=Hangul}\\p{Script=Thai}'
+const CJK_CHARACTER = new RegExp(`^[${CJK}]$`, 'u')
 /** One CJK character, one word, one stretch of spaces, or one punctuation mark. */
 const TOKEN = new RegExp(`[${CJK}]|(?:(?![${CJK}])[\\p{L}\\p{M}\\p{N}'’])+|\\s+|.`, 'gsu')
 
 function tokenize(text: string): string[] {
     return text.match(TOKEN) ?? []
+}
+
+function isWordToken(token: string): boolean {
+    return /[\p{L}\p{N}]/u.test(token)
 }
 
 /**
@@ -116,15 +121,33 @@ function keepWordsWhole(tokens: string[], shared: boolean[]) {
     }
 }
 
+/** Characters that end a phrase without being part of its last word. */
+const PARTICLE = /[的了着过吗呢吧啊]/
+
+/**
+ * One character left alone between a change and the next mark is the rest of
+ * a word the segmenter did not know; between two changes it only breaks them up.
+ */
+function takeInLoneCharacters(tokens: string[], shared: boolean[]) {
+    const isChanged = (i: number) => i >= 0 && i < tokens.length && !shared[i]
+    const isMark = (i: number) => tokens[i] === undefined || !isWordToken(tokens[i])
+    tokens.forEach((token, i) => {
+        if (!shared[i] || !CJK_CHARACTER.test(token)) return
+        const [before, after] = [isChanged(i - 1), isChanged(i + 1)]
+        const isRest = (before && isMark(i + 1)) || (after && isMark(i - 1))
+        if ((before && after) || (isRest && !PARTICLE.test(token))) shared[i] = false
+    })
+}
+
 export function compareVersions(first: string, second: string): VersionComparison {
     const a = tokenize(first)
     const b = tokenize(second)
     const shared = sharedTokens(a, b, MAX_EDITS)
     if (!shared) return { similarity: 0, segments: [{ text: second, changed: true }] }
-    const isWordToken = (token: string) => /[\p{L}\p{N}]/u.test(token)
     const words = b.filter((token, i) => shared[i] && isWordToken(token)).length
     const total = a.filter(isWordToken).length + b.filter(isWordToken).length
     keepWordsWhole(b, shared)
+    takeInLoneCharacters(b, shared)
     const segments: VersionSegment[] = []
     b.forEach((token, i) => {
         // A space or comma between two changed words belongs to the change.

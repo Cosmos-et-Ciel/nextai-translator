@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Action, VocabularyItem } from '../../internal-services/db'
+import type { Action, HistoryItem, VocabularyItem } from '../../internal-services/db'
 import type { LangCode } from '../../lang'
 import type { TranslateQuery } from '../../translate'
 import type { ISettings } from '../../types'
-import { type LookupDeps, LookupSession } from '../session'
+import { lookupFromHistory } from '../history'
+import { type LookupDeps, LookupSession, type LookupState } from '../session'
 
 type Request = Extract<TranslateQuery, { action: Action }>
 
@@ -583,42 +584,321 @@ describe('words', () => {
     })
 })
 
-describe('the full window', () => {
-    it('takes a finished answer along, and an unfinished one over', async () => {
-        const { session, replies } = setup()
+describe('the languages', () => {
+    it('lets a picked language give way to a text that is in it already', async () => {
+        const { session, replies, deps, state } = setup()
+        session.open('我们下周发布')
+        await pass()
+        session.setTargetLang('ja')
+        await pass()
+        expect(replies[1].query.detectTo).toBe('ja')
+        session.open('来週リリースします', { keepChoices: true })
+        await pass()
+        expect(replies[2].query).toMatchObject({ detectFrom: 'ja', detectTo: 'zh-Hans' })
+        // The choice stands for the text after that.
+        session.open(SENTENCE, { keepChoices: true })
+        await pass()
+        expect(replies[3].query.detectTo).toBe('ja')
+        expect(deps.detectLang).toHaveBeenCalled()
+        expect(state().choices).toEqual({ to: 'ja' })
+    })
+
+    it('goes back to the language that suits the text', async () => {
+        const { session, replies, state } = setup()
         session.open(SENTENCE)
         await pass()
-        expect(session.handOver()).toMatchObject({ source: SENTENCE, text: '', run: true })
         replies[0].say('译文')
-        expect(session.handOver()).toMatchObject({ text: '', run: true })
         replies[0].finish()
         await pass()
-        expect(session.handOver()).toMatchObject({ text: '译文', run: false, targetLang: 'zh-Hans' })
-    })
-
-    it('does not send a held text along to be translated', async () => {
-        const { session } = setup()
-        session.open('word '.repeat(2000))
+        // Already going there: nothing to ask, but the next text goes there, too.
+        session.setTargetLang('zh-Hans')
         await pass()
-        expect(session.handOver()).toMatchObject({ text: '', run: false })
+        expect(replies).toHaveLength(1)
+        expect(state()).toMatchObject({ text: '译文', choices: { to: 'zh-Hans' } })
+        session.setTargetLang('fr')
+        await pass()
+        expect(replies[1].query.detectTo).toBe('fr')
+        session.setTargetLang(undefined)
+        await pass()
+        expect(state()).toMatchObject({ text: '译文', targetLang: 'zh-Hans', choices: {} })
+        expect(replies).toHaveLength(2)
     })
 
-    it('hands its answer to the popup', async () => {
+    it('takes the word of the user over the detector, for this text', async () => {
         const { session, replies, state } = setup()
-        session.takeOver({
-            source: SENTENCE,
-            mode: 'analyze',
-            sourceLang: 'en',
-            targetLang: 'ja',
-            text: '解説',
-            isWordMode: false,
-            run: false,
-        })
+        session.open('Pain')
         await pass()
-        expect(replies).toHaveLength(0)
-        expect(state()).toMatchObject({ mode: 'analyze', text: '解説', targetLang: 'ja', provider: 'DeepSeek' })
-        session.setMode('translate')
+        session.setSourceLang('fr')
+        await pass()
+        expect(state()).toMatchObject({ sourceLang: 'fr', choices: { from: 'fr' } })
+        expect(replies[1].query.detectFrom).toBe('fr')
+        session.open(SENTENCE, { keepChoices: true })
+        await pass()
+        expect(state()).toMatchObject({ sourceLang: 'en', choices: {} })
+    })
+
+    it('translates the answer back', async () => {
+        const { session, replies, state } = setup()
+        session.open(SENTENCE)
+        await pass()
+        replies[0].say('最好的界面几乎是隐形的。')
+        session.swap()
+        expect(replies).toHaveLength(1)
+        replies[0].finish()
+        await pass()
+        session.swap()
+        await pass()
+        expect(replies[1].query).toMatchObject({
+            text: '最好的界面几乎是隐形的。',
+            detectFrom: 'zh-Hans',
+            detectTo: 'en',
+        })
+        expect(state()).toMatchObject({ sourceLang: 'zh-Hans', targetLang: 'en' })
+    })
+
+    it('can be picked before there is a text', async () => {
+        const { session, replies, state } = setup()
+        await pass()
+        session.setMode('summarize')
+        session.setTargetLang('ja')
+        expect(state()).toMatchObject({ mode: 'summarize', isLoading: false, choices: { to: 'ja' } })
+        session.open(SENTENCE, { keepChoices: true })
         await pass()
         expect(replies[0].query.detectTo).toBe('ja')
+        expect(replies[0].query.action.mode).toBe('summarize')
+    })
+})
+
+describe('a word of the text', () => {
+    it('is explained where it stands, and leads back to the whole text', async () => {
+        const { session, replies, deps, state } = setup({ canSkipThinking: true })
+        session.open(SENTENCE)
+        await pass()
+        session.setMode('analyze')
+        await pass()
+        replies[1].say('整句的解释')
+        session.stop()
+        session.explain('invisible')
+        await pass()
+        expect(replies[2].query).toMatchObject({
+            text: SENTENCE,
+            selectedWord: 'invisible',
+            thinking: false,
+            detectTo: 'zh-Hans',
+        })
+        expect(replies[2].query.action.mode).toBe('translate')
+        replies[2].say('**invisible** 在这里指不显眼')
+        replies[2].finish()
+        await pass()
+        expect(state()).toMatchObject({ word: 'invisible', mode: 'analyze', renderFormat: 'markdown' })
+        expect(state().refinement).toBeUndefined()
+        expect(deps.history.create.mock.calls[0][0]).toMatchObject({ text: 'invisible', renderFormat: 'markdown' })
+        session.explain()
+        await pass()
+        expect(state().word).toBeUndefined()
+        expect(replies[3].query.selectedWord).toBeUndefined()
+        // Known by now.
+        session.explain('invisible')
+        expect(state()).toMatchObject({ word: 'invisible', isLoading: false })
+        expect(replies).toHaveLength(4)
+    })
+
+    it('is explained in the language of the reader, whatever the text is in', async () => {
+        const { session, replies, deps, state } = setup()
+        deps.detectLang.mockResolvedValue('zh-Hans')
+        session.open('我们下周灰度发布')
+        await pass()
+        expect(replies[0].query.detectTo).toBe('en')
+        session.explain('灰度')
+        await pass()
+        expect(replies[1].query).toMatchObject({ detectFrom: 'zh-Hans', detectTo: 'zh-Hans' })
+        expect(state().targetLang).toBe('zh-Hans')
+    })
+
+    it('goes away with a click on the mode the text is in', async () => {
+        const { session, replies, state } = setup()
+        session.open(SENTENCE)
+        await pass()
+        session.explain('best')
+        await pass()
+        session.setMode('translate')
+        await pass()
+        expect(state().word).toBeUndefined()
+        expect(replies[2].query.selectedWord).toBeUndefined()
+    })
+})
+
+describe('an earlier lookup', () => {
+    it('comes back as it was, without a request', async () => {
+        const { session, replies, state } = setup()
+        session.open(SENTENCE)
+        await pass()
+        replies[0].say('译文')
+        replies[0].finish()
+        await pass()
+        const before = state()
+        session.setMode('analyze')
+        await pass()
+        expect(state().view).not.toBe(before.view)
+        session.restore(before)
+        await pass()
+        expect(state()).toEqual(before)
+        expect(replies).toHaveLength(2)
+        session.retry()
+        expect(state().view).toBe(before.view)
+    })
+
+    it('goes on if it was left too early', async () => {
+        const { session, replies, state } = setup()
+        session.open(SENTENCE)
+        await pass()
+        const before = state()
+        session.open('Another one.')
+        await pass()
+        session.restore(before)
+        await pass()
+        expect(replies[2].query.text).toBe(SENTENCE)
+        expect(state().view).toBe(before.view)
+    })
+
+    it('leaves nothing behind when cleared but the choices', async () => {
+        const { session, replies, state } = setup()
+        session.open(SENTENCE)
+        await pass()
+        session.setMode('analyze')
+        session.setTargetLang('ja')
+        await pass()
+        session.clear()
+        const last = replies[replies.length - 1]
+        expect(last.query.signal.aborted).toBe(true)
+        expect(state()).toMatchObject({
+            source: '',
+            text: '',
+            mode: 'analyze',
+            isLoading: false,
+            choices: { to: 'ja' },
+        })
+        expect(state().targetLang).toBeUndefined()
+    })
+})
+
+describe('the other window', () => {
+    /** A lookup as it arrives there. */
+    const sent = (state: LookupState): LookupState => JSON.parse(JSON.stringify(state))
+
+    it('takes a finished answer along', async () => {
+        const popup = setup()
+        popup.session.open(SENTENCE)
+        await pass()
+        popup.replies[0].say('译文')
+        popup.replies[0].finish()
+        await pass()
+        const full = setup()
+        await pass()
+        full.session.takeOver(sent(popup.state()))
+        await pass()
+        expect(full.replies).toHaveLength(0)
+        expect(full.state()).toMatchObject({ text: '译文', provider: 'DeepSeek', model: 'deepseek-flash' })
+        // Known here now, too.
+        full.session.setMode('analyze')
+        full.session.setMode('translate')
+        expect(full.state()).toMatchObject({ text: '译文', isLoading: false })
+    })
+
+    it('asks for an unfinished answer itself', async () => {
+        const popup = setup()
+        popup.session.open(SENTENCE)
+        await pass()
+        popup.session.setTargetLang('ja')
+        await pass()
+        popup.replies[1].say('部分')
+        const full = setup()
+        full.session.takeOver(sent(popup.state()))
+        await pass()
+        expect(full.replies[0].query).toMatchObject({ text: SENTENCE, detectTo: 'ja' })
+        expect(full.state()).toMatchObject({ text: '', isLoading: true })
+    })
+
+    it('goes on with the check of a quick answer', async () => {
+        const popup = setup({ canSkipThinking: true })
+        popup.session.open(SENTENCE)
+        await pass()
+        popup.replies[0].say('初稿')
+        popup.replies[0].finish()
+        await pass()
+        expect(popup.state().refinement?.status).toBe('running')
+        const full = setup({ canSkipThinking: true })
+        await pass()
+        full.session.takeOver(sent(popup.state()))
+        await pass()
+        expect(full.replies).toHaveLength(1)
+        expect(full.replies[0].query.draft).toBe('初稿')
+        expect(full.state()).toMatchObject({ text: '初稿', refinement: { status: 'running' } })
+    })
+
+    it('does not send a held text by itself, and keeps nothing of what was there', async () => {
+        const popup = setup()
+        popup.session.open('word '.repeat(2000))
+        await pass()
+        const full = setup({ canSkipThinking: true })
+        full.session.open(SENTENCE)
+        await pass()
+        full.replies[0].say('译文')
+        full.replies[0].finish()
+        await pass()
+        expect(full.replies).toHaveLength(2)
+        full.replies[1].say('译文')
+        full.replies[1].finish()
+        await pass()
+        expect(full.state().refinement?.status).toBe('confirmed')
+        full.replies.length = 0
+        full.session.takeOver(sent(popup.state()))
+        await pass()
+        expect(full.replies).toHaveLength(0)
+        expect(full.state()).toMatchObject({ heldChars: 9999, text: '' })
+        expect(full.state().refinement).toBeUndefined()
+        expect(full.state().thinking).toBeUndefined()
+        full.session.confirmLong()
+        await pass()
+        expect(full.replies).toHaveLength(1)
+    })
+})
+
+describe('the history', () => {
+    const item: HistoryItem = {
+        text: SENTENCE,
+        translatedText: '訳文',
+        sourceLang: 'en',
+        targetLang: 'ja',
+        actionId: 1,
+        actionMode: 'translate',
+        provider: 'OpenAI',
+        engineModel: 'gpt',
+        favorite: false,
+        createdAt: 0,
+        updatedAt: 0,
+    }
+
+    it('brings an answer back that goes the same way when asked again', async () => {
+        const { session, replies, actions, config, state } = setup()
+        await pass()
+        session.takeOver(lookupFromHistory(item, actions, config))
+        await pass()
+        expect(replies).toHaveLength(0)
+        expect(state()).toMatchObject({ text: '訳文', mode: 'translate', provider: 'OpenAI', choices: { to: 'ja' } })
+        session.retry()
+        await pass()
+        expect(replies[0].query.detectTo).toBe('ja')
+    })
+
+    it('leaves the direction open where it was the usual one', () => {
+        const { actions, config } = setup()
+        expect(lookupFromHistory({ ...item, targetLang: 'zh-Hans' }, actions, config).choices).toEqual({})
+    })
+
+    it('translates what an action made that is gone', () => {
+        const { actions, config } = setup()
+        const lookup = lookupFromHistory({ ...item, actionId: 99, actionMode: undefined }, actions, config)
+        expect(lookup.mode).toBe('translate')
     })
 })

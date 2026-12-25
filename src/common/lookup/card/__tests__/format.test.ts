@@ -1,6 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { compareVersions } from '../../versions'
-import { cutAtChanges, parseResultParagraphs } from '../format'
+import { cutAtChanges, glance, parseResultParagraphs } from '../format'
+
+describe('glance', () => {
+    it('says what a word means', () => {
+        const entry =
+            'settle\n[英语]· / ˈsetl /\n[v.] 解决\n[v.] 定居\n[v.] 平静下来\n[n.] 长椅\n例句：\n1. Settle it.(解决它。)'
+        expect(glance(entry)).toBe('v. 解决　v. 定居　v. 平静下来')
+    })
+
+    it('falls back to whatever else the entry says', () => {
+        expect(glance('settle\n/ ˈsetl /\nv. 解决；定居\n例句：\n1. Settle it.')).toBe('v. 解决；定居')
+        expect(glance('settle')).toBe('')
+    })
+})
 
 describe('parseResultParagraphs', () => {
     it('keeps single line breaks and splits paragraphs on blank lines', () => {

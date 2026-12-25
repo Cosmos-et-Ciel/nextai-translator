@@ -1,11 +1,12 @@
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { isWord } from '../direction'
 import type { LookupSession, LookupState } from '../session'
+import { useDismiss, useWidth } from './hooks'
 import { Icon, type IconName } from './icons'
 import { shortLangName } from './languages'
 import { Rail } from './Rail'
 import { SpeakButton } from './SpeakButton'
-import { type LookupStatus, secondsBetween, statusOf } from './status'
+import { StatusChip } from './StatusChip'
 import type { CardStyles } from './styles'
 
 export const MODES: { mode: string; label: string; icon: IconName }[] = [
@@ -47,7 +48,9 @@ export function Dock(props: DockProps) {
         props
     const { source, sourceLang, targetLang, text, isLoading, heldChars, provider } = state
     const ref = useRef<HTMLDivElement>(null)
-    const { isNarrow, isTight } = useRoom(ref)
+    const width = useWidth(ref)
+    const isNarrow = width < NARROW_WIDTH
+    const isTight = width < TIGHT_WIDTH
     const [turns, setTurns] = useState(0)
     // A dictionary entry starts with the word itself and has its own speaker.
     const isEntry = state.isWordMode || (state.mode === 'translate' && isWord(source, sourceLang))
@@ -185,20 +188,6 @@ export function Dock(props: DockProps) {
     )
 }
 
-function useRoom(ref: RefObject<HTMLElement>) {
-    const [width, setWidth] = useState(Infinity)
-    useLayoutEffect(() => {
-        const element = ref.current
-        if (!element || typeof ResizeObserver === 'undefined') return
-        const measure = () => setWidth(element.clientWidth)
-        measure()
-        const observer = new ResizeObserver(measure)
-        observer.observe(element)
-        return () => observer.disconnect()
-    }, [ref])
-    return { isNarrow: width < NARROW_WIDTH, isTight: width < TIGHT_WIDTH }
-}
-
 type PartProps = Pick<DockProps, 'state' | 'session' | 'styles'>
 
 /** The current mode's icon, which unfolds into all four. */
@@ -226,24 +215,7 @@ function ModeSwitch({ state, session, styles, onOpen }: PartProps & { onOpen: ()
         close(mode === state.mode ? 0 : 320)
     }
     useEffect(() => () => window.clearTimeout(timer.current), [])
-    useEffect(() => {
-        if (rail !== 'open') return
-        const onDown = (event: MouseEvent) => {
-            if (!ref.current?.contains(event.target as Node)) close()
-        }
-        const onKeyDown = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape') return
-            event.preventDefault()
-            event.stopImmediatePropagation()
-            close()
-        }
-        document.addEventListener('mousedown', onDown)
-        document.addEventListener('keydown', onKeyDown, true)
-        return () => {
-            document.removeEventListener('mousedown', onDown)
-            document.removeEventListener('keydown', onKeyDown, true)
-        }
-    }, [rail, close])
+    useDismiss(ref, rail === 'open', close)
 
     return (
         <div ref={ref} className={styles.modes}>
@@ -315,52 +287,4 @@ function LanguagePair({ from, to, isOpen, onToggle, styles }: LanguagePairProps)
             )}
         </button>
     )
-}
-
-interface StatusChipProps extends PartProps {
-    isTight: boolean
-    isOpen: boolean
-    onToggle: () => void
-}
-
-/** How the answer came about: thought out, checked, corrected. Opens the reasoning. */
-function StatusChip({ state, session, styles, isTight, isOpen, onToggle }: StatusChipProps) {
-    const status = statusOf(state)
-    if (!status) return null
-    const hasPanel = canExplain(state)
-    const onClick = status.isOffer ? () => session.showVersion('refined') : hasPanel ? onToggle : undefined
-    const verb = status.isOffer ? '点击查看' : isOpen ? '点击收起' : '点击看思考过程'
-    const look = isOpen ? styles.chipOn : status.isActive || status.isOffer ? styles.chipActive : ''
-    return (
-        <button
-            // A new state of affairs fades in instead of switching.
-            key={status.label}
-            type='button'
-            className={`${styles.chip} ${styles.chipFresh} ${look}`}
-            onClick={onClick}
-            disabled={!onClick}
-            title={onClick ? `${status.hint}。${verb}` : status.hint}
-            aria-expanded={hasPanel && !status.isOffer ? isOpen : undefined}
-        >
-            <Icon name={status.icon} size={status.icon === 'check' ? 11 : 10} weight={2.6} />
-            {!isTight && <span>{status.label}</span>}
-            {status.time && <Seconds time={status.time} />}
-        </button>
-    )
-}
-
-/** Whether the check panel has anything to say. */
-export function canExplain({ thinking, refinement }: LookupState): boolean {
-    return Boolean(thinking?.text.trim() || (refinement?.refined && refinement.status !== 'confirmed'))
-}
-
-function Seconds({ time }: { time: NonNullable<LookupStatus['time']> }): ReactNode {
-    const isRunning = time.endedAt === undefined
-    const [, refresh] = useState(0)
-    useEffect(() => {
-        if (!isRunning) return
-        const timer = window.setInterval(() => refresh((n) => n + 1), 100)
-        return () => window.clearInterval(timer)
-    }, [isRunning])
-    return <span>{secondsBetween(time)}s</span>
 }

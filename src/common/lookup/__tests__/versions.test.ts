@@ -13,6 +13,11 @@ describe('compareVersions', () => {
         expect(changed('Ship it when it is ready.', 'Ship it once it is ready.')).toEqual(['once'])
     })
 
+    it('does not leave the last character of a word behind', () => {
+        expect(changed('思路就会中断；他走了。', '思路就会被打断；他走了。')).toEqual(['被打断'])
+        expect(changed('漂亮的花园和湖', '美丽的庭园和湖')).toEqual(['美丽的庭园'])
+    })
+
     it('keeps the second version whole', () => {
         const second = '第一行，改过。\n\n第二行 with English, 没改。'
         const { segments } = compareVersions('第一行。\n\n第二行 with English, 没改。', second)

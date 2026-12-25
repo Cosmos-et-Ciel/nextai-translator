@@ -172,44 +172,51 @@ fn recognize_cut_file(image_file_path: &Path) -> Result<String, String> {
 fn load_bitmap(
     image_file_path: &Path,
 ) -> Result<windows::Graphics::Imaging::SoftwareBitmap, String> {
-    use windows::core::HSTRING;
-    use windows::Graphics::Imaging::BitmapDecoder;
-    use windows::Storage::{FileAccessMode, StorageFile};
-
     if !image_file_path.exists() {
         return Err(format!("OCR image not found at {:?}", image_file_path));
     }
+    let image =
+        std::fs::read(image_file_path).map_err(|e| format!("failed to read image: {}", e))?;
+    decode_bitmap(&image)
+}
 
-    // StorageFile rejects verbatim (`\\?\`) prefixes and forward slashes.
-    let path = image_file_path
-        .to_string_lossy()
-        .replace("\\\\?\\", "")
-        .replace('/', "\\");
-    debug_println!("ocr image file path: {:?}", path);
+/// Decodes a PNG file's content.
+#[cfg(target_os = "windows")]
+fn decode_bitmap(image: &[u8]) -> Result<windows::Graphics::Imaging::SoftwareBitmap, String> {
+    use windows::Graphics::Imaging::BitmapDecoder;
+    use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))
-        .map_err(|e| format!("failed to open storage file: {}", e))?
-        .get()
-        .map_err(|e| format!("failed to open storage file: {}", e))?;
+    let decode = || -> windows::core::Result<_> {
+        let stream = InMemoryRandomAccessStream::new()?;
+        let writer = DataWriter::CreateDataWriter(&stream)?;
+        writer.WriteBytes(image)?;
+        writer.StoreAsync()?.get()?;
+        writer.DetachStream()?;
+        stream.Seek(0)?;
+        BitmapDecoder::CreateWithIdAsync(BitmapDecoder::PngDecoderId()?, &stream)?
+            .get()?
+            .GetSoftwareBitmapAsync()?
+            .get()
+    };
+    decode().map_err(|e| format!("failed to decode the image: {}", e))
+}
 
-    let stream = file
-        .OpenAsync(FileAccessMode::Read)
-        .map_err(|e| format!("failed to open stream: {}", e))?
-        .get()
-        .map_err(|e| format!("failed to open stream: {}", e))?;
-
-    let decoder_id =
-        BitmapDecoder::PngDecoderId().map_err(|e| format!("failed to get png decoder: {}", e))?;
-    let decoder = BitmapDecoder::CreateWithIdAsync(decoder_id, &stream)
-        .map_err(|e| format!("failed to create decoder: {}", e))?
-        .get()
-        .map_err(|e| format!("failed to create decoder: {}", e))?;
-
-    decoder
-        .GetSoftwareBitmapAsync()
-        .map_err(|e| format!("failed to decode bitmap: {}", e))?
-        .get()
-        .map_err(|e| format!("failed to decode bitmap: {}", e))
+/// Reads the text in a picture that was pasted or dropped into the full
+/// window, or picked from there: a PNG file, in base64.
+#[tauri::command(async)]
+#[specta::specta]
+pub fn recognize_image(png: String) -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let image = STANDARD.decode(png).map_err(|e| e.to_string())?;
+        recognize_with_engines(&ocr_engines()?, &decode_bitmap(&image)?)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = png;
+        Err("not supported on this system".to_string())
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -629,6 +636,20 @@ mod tests {
             content.contains("你好世界"),
             "unexpected content: {content:?}"
         );
+    }
+
+    /// With whichever engines this machine has.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn reads_an_image_sent_by_a_page() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr-fixture.png");
+        let png = STANDARD.encode(std::fs::read(path).unwrap());
+        let content = recognize_image(png).unwrap();
+        assert!(!content.trim().is_empty());
+        assert!(recognize_image("bm90IGEgcGljdHVyZQ==".to_string()).is_err());
     }
 
     #[test]

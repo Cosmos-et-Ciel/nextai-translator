@@ -5,7 +5,7 @@ import { prefersReducedMotion } from './motion'
 const OPEN_MS = 280
 const CLOSE_MS = 200
 
-interface FoldProps {
+export interface FoldProps {
     isOpen: boolean
     /** Takes its full height at once and only fades: for a window that grows upwards. */
     isInstant?: boolean

@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from 'react'
+import { lazy, type ReactNode, Suspense, useEffect, useMemo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { classifyInlineError } from '../errors'
@@ -9,6 +9,9 @@ import { cutAtChanges, parseResultParagraphs, type ResultLine } from './format'
 import { Icon, type IconName } from './icons'
 import { SpeakButton } from './SpeakButton'
 import type { CardStyles } from './styles'
+
+/** Few answers have formulas in them: what sets them comes with the first one. */
+const Latex = lazy(() => import('./Latex'))
 
 export interface AnswerProps {
     state: LookupState
@@ -59,6 +62,15 @@ function AnswerText({ state, session, styles, changes, keepMarks }: AnswerProps)
                 <ReactMarkdown remarkPlugins={[remarkGfm]} linkTarget='_blank'>
                     {text}
                 </ReactMarkdown>
+            </div>
+        )
+    }
+    if (renderFormat === 'latex') {
+        return (
+            <div className={`${styles.fresh} ${styles.line}`}>
+                <Suspense fallback={text}>
+                    <Latex>{text}</Latex>
+                </Suspense>
             </div>
         )
     }
@@ -247,7 +259,7 @@ function HeldNotice({ session, styles, chars, onExpand }: AnswerProps & { chars:
     return (
         <Notice
             icon='source'
-            title={`这段文字较长（${formatCharCount(chars)} 字）`}
+            title={`这段文字较长（${formatCharCount(chars)} 字符）`}
             hint='处理会花较多时间和额度，确认后再发送。'
             styles={styles}
         >

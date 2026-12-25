@@ -18,6 +18,7 @@ describe('ResultCache', () => {
         expect(cache.get(ResultCache.key(' hello\n', 'translate', 'zh-Hans'))?.text).toBe('你好')
         expect(cache.get(ResultCache.key('hello', 'translate', 'ja'))?.text).toBe('こんにちは')
         expect(cache.get(ResultCache.key('hello', 'analyze', 'ja'))).toBeUndefined()
+        expect(cache.get(ResultCache.key('hello', 'translate', 'ja', 'hell'))).toBeUndefined()
     })
 
     it('does not keep an empty answer', () => {

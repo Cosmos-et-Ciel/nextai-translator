@@ -372,11 +372,8 @@ export async function exportToCsv<T extends Record<string, string | number>>(fil
 
     if (isDesktopApp()) {
         const { BaseDirectory, writeTextFile } = await import('@tauri-apps/plugin-fs')
-        try {
-            return await writeTextFile(filename, csvFile, { baseDir: BaseDirectory.Desktop })
-        } catch (e) {
-            console.error(e)
-        }
+        // Excel takes a CSV file for the system's code page unless it starts with this mark.
+        await writeTextFile(filename, '\ufeff' + csvFile, { baseDir: BaseDirectory.Desktop })
     } else {
         const link = document.createElement('a')
         if (link.download !== undefined) {

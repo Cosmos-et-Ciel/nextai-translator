@@ -82,6 +82,14 @@ export const commands = {
     async hideTranslatorWindow(): Promise<void> {
         await TAURI_INVOKE('hide_translator_window')
     },
+    /**
+     * The translator window lost the focus and is set to hide then. It stays
+     * when another window of ours took the focus: the popup explains a word in
+     * it, the settings change what it does.
+     */
+    async autoHideTranslatorWindow(): Promise<void> {
+        await TAURI_INVOKE('auto_hide_translator_window')
+    },
     async hideInlineLookupWindow(): Promise<void> {
         await TAURI_INVOKE('hide_inline_lookup_window')
     },
@@ -108,7 +116,7 @@ export const commands = {
     },
     /**
      * Back from the full window to the popup, with the lookup it shows
-     * (`handoff`: a `LookupHandoff` as JSON).
+     * (`handoff`: a `LookupState` as JSON).
      */
     async showInlineLookupWindowCommand(handoff: string): Promise<void> {
         await TAURI_INVOKE('show_inline_lookup_window_command', { handoff })
@@ -121,7 +129,7 @@ export const commands = {
     },
     /**
      * From the popup to the full window, which opens where the popup is and
-     * takes over its lookup (`handoff`: a `LookupHandoff` as JSON). The
+     * takes over its lookup (`handoff`: a `LookupState` as JSON). The
      * popup's place is kept for the way back.
      */
     async expandInlineLookup(handoff: string): Promise<void> {
@@ -154,6 +162,21 @@ export const commands = {
     },
     async cutImage(left: number, top: number, width: number, height: number): Promise<void> {
         await TAURI_INVOKE('cut_image', { left, top, width, height })
+    },
+    /**
+     * Reads the text in a picture that was pasted or dropped into the full
+     * window, or picked from there: a PNG file, in base64.
+     */
+    async recognizeImage(png: string): Promise<string> {
+        return await TAURI_INVOKE('recognize_image', { png })
+    },
+    /**
+     * Text selected with the mouse in our own full window gets the orb, too.
+     * The hook leaves our windows alone; the page tells the text and where its
+     * lines are, in physical pixels on the screen.
+     */
+    async offerLookup(text: string, lines: [number, number, number, number][]): Promise<void> {
+        await TAURI_INVOKE('offer_lookup', { text, lines })
     },
     async synthesizeLocalTts(text: string, lang: string, rate: number): Promise<string> {
         return await TAURI_INVOKE('synthesize_local_tts', { text, lang, rate })

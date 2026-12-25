@@ -84,6 +84,8 @@ export class PreviewHost {
     /** Milliseconds each request of the online language detector takes. */
     detectLatency = 150
     sourceEditable = true
+    /** What there is to read in any picture. */
+    pictureText = 'Take only what you need, and leave the rest for whoever comes next.'
     /** Called for things only the stage can show: a paste, a link, a log line. */
     report: (line: string) => void = () => undefined
     orb: { left: number; top: number; text: string; anchor: Anchor } | null = null
@@ -505,6 +507,19 @@ export class PreviewHost {
             case 'hide_translator_window':
                 this.hide('translator')
                 return null
+            case 'auto_hide_translator_window':
+                if (!this.focused) this.hide('translator')
+                return null
+            case 'offer_lookup': {
+                const { scale } = this
+                const lines = (args.lines as number[][]).map((line) => line.map((value) => value / scale))
+                const [left, top, right, bottom] = lines[lines.length - 1]
+                this.showOrb(args.text, { left, top, right, bottom })
+                return null
+            }
+            case 'recognize_image':
+                await new Promise((resolve) => setTimeout(resolve, 600))
+                return this.pictureText
             case 'show_settings_window_command':
                 this.show('settings')
                 return null
@@ -596,6 +611,7 @@ export class PreviewHost {
             case 'outer_size':
                 return { width: win.width, height: win.height }
             case 'inner_position':
+                return { x: win.x, y: win.y + (label in DECORATED ? Math.round(TITLE_BAR * this.scale) : 0) }
             case 'outer_position':
                 return { x: win.x, y: win.y }
             case 'current_monitor':

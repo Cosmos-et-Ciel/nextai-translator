@@ -473,6 +473,23 @@ fn on_release(p: Press, x: i32, y: i32, at: Instant, clicks: u32) {
     });
 }
 
+/// Text selected with the mouse in our own full window gets the orb, too.
+/// The hook leaves our windows alone; the page tells the text and where its
+/// lines are, in physical pixels on the screen.
+#[tauri::command]
+#[specta::specta]
+pub async fn offer_lookup(text: String, lines: Vec<(i32, i32, i32, i32)>) {
+    let Some(cursor) = platform::cursor_pos() else {
+        return;
+    };
+    if !icons_enabled() || text.trim().is_empty() || !platform::foreground_is_own_process() {
+        return;
+    }
+    let lines = orb_beside_selection().then_some(lines);
+    *ORB_TEXT.lock() = Some(text);
+    show_orb(cursor, cursor, false, false, lines);
+}
+
 /// The orb goes beside the selected text, not where the mouse was let go.
 fn orb_beside_selection() -> bool {
     crate::config::get_config()
@@ -751,7 +768,8 @@ fn show_orb(
         None => cursor_candidates(press, release, multi_click, scale, work),
     };
     let foreground = platform::foreground_window();
-    let avoid = orb_avoids_toolbars();
+    // Our own window has no selection toolbar.
+    let avoid = orb_avoids_toolbars() && !platform::window_is_own(foreground);
     let (left, top) = if avoid {
         candidates
             .iter()

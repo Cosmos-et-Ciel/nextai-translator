@@ -1,5 +1,4 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { type Event, listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { ErrorBoundary } from 'react-error-boundary'
 import { setupAnalysis } from '../../common/analysis'
@@ -8,10 +7,12 @@ import { LookupCard } from '../../common/lookup/card/LookupCard'
 import { dissolveDuration } from '../../common/lookup/card/motion'
 import type { InlinePlacement } from '../../common/lookup/card/placement'
 import { lookupDeps } from '../../common/lookup/deps'
-import { type LookupHandoff, LookupSession } from '../../common/lookup/session'
+import { LookupSession, type LookupState } from '../../common/lookup/session'
 import { DEFAULT_MOTION_SPEED } from '../../common/motionSpeed'
-import { DEFAULT_ACCENT_PALETTE, samePalette } from '../../common/systemAccent'
 import { commands } from '../bindings'
+import { useSettingsSync } from '../hooks/useSettingsSync'
+import { useSystemAccent } from '../hooks/useSystemAccent'
+import { useWindowEvent } from '../hooks/useWindowEvent'
 
 /** One show of the popup (`inline-lookup-shown`), as Rust tells it. */
 interface ShownPayload {
@@ -27,7 +28,7 @@ interface ShownPayload {
     sourceEditable: boolean
     motionSpeed: number
     text: string | null
-    /** The full window's lookup (a `LookupHandoff` as JSON), instead of a text. */
+    /** The full window's lookup (a `LookupState` as JSON), instead of a text. */
     handoff: string | null
 }
 
@@ -40,17 +41,6 @@ const session = new LookupSession({
     ...lookupDeps,
     isReaderBusy: () => window.getSelection()?.isCollapsed === false,
 })
-
-function useWindowEvent<T>(event: string, handler: (payload: T) => void) {
-    const latest = useRef(handler)
-    latest.current = handler
-    useEffect(() => {
-        const listening = listen(event, ({ payload }: Event<T>) => latest.current(payload))
-        return () => {
-            void listening.then((stop) => stop())
-        }
-    }, [event])
-}
 
 export function InlineLookupWindow() {
     return (
@@ -70,7 +60,7 @@ function Popup() {
     // transparent while hidden, so showing it never flashes the old content.
     const [exiting, setExiting] = useState(false)
     const [pinned, setPinned] = useState(false)
-    const [accent, setAccent] = useState(DEFAULT_ACCENT_PALETTE)
+    const accent = useSystemAccent(enterTick)
     const motionSpeed = show?.motionSpeed ?? DEFAULT_MOTION_SPEED
 
     const latest = useRef({ showSeq: 0, motionSpeed, pinned })
@@ -88,14 +78,6 @@ function Popup() {
         }
     }, [])
 
-    // The Windows accent, read again on every show so a change applies at once.
-    useEffect(() => {
-        commands
-            .getSystemAccent()
-            .then((next) => setAccent((current) => (samePalette(current, next) ? current : next)))
-            .catch(() => undefined)
-    }, [enterTick])
-
     const onShown = useCallback((payload: ShownPayload) => {
         // The same show can arrive twice: as the event and from the catch-up below.
         if (payload.showSeq === lastSeq.current) return
@@ -111,7 +93,7 @@ function Popup() {
             setShow(payload)
             setEnterTick((n) => n + 1)
         }
-        if (payload.handoff) session.takeOver(JSON.parse(payload.handoff) as LookupHandoff)
+        if (payload.handoff) session.takeOver(JSON.parse(payload.handoff) as LookupState)
         else if (payload.text) session.open(payload.text, { keepChoices: inPlace })
     }, [])
     useWindowEvent('inline-lookup-shown', onShown)
@@ -142,6 +124,7 @@ function Popup() {
         }
     }, [])
     useWindowEvent('inline-lookup-dismiss', () => void close())
+    useSettingsSync()
 
     // A click outside takes the focus away; pinned, the popup does not mind.
     useEffect(() => {
@@ -173,11 +156,11 @@ function Popup() {
     }
 
     const handleExpand = async () => {
-        const handoff = session.handOver()
-        await commands.expandInlineLookup(JSON.stringify(handoff))
+        const state = session.getState()
+        await commands.expandInlineLookup(JSON.stringify(state))
         await close()
         // The full window asks for the answer itself.
-        if (handoff.run) session.stop()
+        if (state.isLoading) session.stop()
     }
 
     const handleOpenSettings = async () => {

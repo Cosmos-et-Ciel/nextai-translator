@@ -30,16 +30,21 @@ export interface DirectionSettings {
     writingTargetLanguage?: string
 }
 
-/** The language the answer is written in. `picked`: what the user chose in the popup. */
+/**
+ * The language the answer is written in. `picked` is the user's choice;
+ * `isCarried` when they made it for an earlier text, and then it gives way to
+ * a text that is in that language already.
+ */
 export function targetLangFor(
     mode: string,
     from: LangCode,
     picked: LangCode | undefined,
-    settings: DirectionSettings
+    settings: DirectionSettings,
+    isCarried = false
 ): LangCode {
     // Polishing rewrites the text in its own language.
     if (mode === 'polishing') return from
-    if (picked) return picked
+    if (picked && !(isCarried && mode === 'translate' && picked === from)) return picked
     if (mode === 'translate') {
         return pickTranslateAutoTargetLang(from, settings.defaultTargetLanguage, settings.writingTargetLanguage)
     }
@@ -60,15 +65,17 @@ export function needsDetection(
     text: string,
     mode: string,
     picked: LangCode | undefined,
-    settings: DirectionSettings
+    settings: DirectionSettings,
+    isCarried = false
 ): boolean {
     if (quickDetectLang(text)) return false
     // The prompt names the language it polishes.
     if (mode === 'polishing') return true
     if (mode !== 'translate') return !picked && !settings.defaultTargetLanguage
     const target = picked ?? (settings.defaultTargetLanguage as LangCode | undefined) ?? 'en'
-    // Text in the default target language turns the direction around.
-    if (!picked && canBeWrittenIn(text, target)) return true
+    // Text in the target language turns the direction around, unless the
+    // user asked for that very language.
+    if ((!picked || isCarried) && canBeWrittenIn(text, target)) return true
     // Only the Chinese dictionary prompt does without the word's language.
     return isWord(text) && !canBeWrittenIn('字', target)
 }

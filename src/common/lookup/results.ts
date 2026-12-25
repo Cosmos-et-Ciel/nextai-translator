@@ -13,6 +13,7 @@ export function sameSource(a: string, b: string): boolean {
 export interface LookupResult {
     text: string
     isWordMode: boolean
+    model?: string
     /** The model stopped at its length limit. */
     isCut?: boolean
     thinking?: { ms: number; text: string }
@@ -20,14 +21,14 @@ export interface LookupResult {
     refinement?: { verdict: RefinementVerdict; draft: string; refined: string }
 }
 
-/** The latest answers by text, mode and target language; the oldest go first. */
+/** The latest answers by text, mode, target language and explained word; the oldest go first. */
 export class ResultCache {
     private entries = new Map<string, LookupResult>()
 
     constructor(private readonly limit = 48) {}
 
-    static key(source: string, mode: string, targetLang: string) {
-        return [normalizeSource(source), mode, targetLang].join('\u0000')
+    static key(source: string, mode: string, targetLang: string, word = '') {
+        return [normalizeSource(source), mode, targetLang, word].join('\u0000')
     }
 
     get(key: string): LookupResult | undefined {

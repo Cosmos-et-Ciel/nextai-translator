@@ -74,6 +74,15 @@ export function parseResultParagraphs(text: string, wordMode: boolean): ResultPa
         .filter((paragraph) => paragraph.length > 0)
 }
 
+/** A dictionary entry in one line: what the word means, without how it sounds or is used. */
+export function glance(entry: string): string {
+    const lines = parseResultParagraphs(entry, true).flat()
+    const senses = lines.flatMap((line) => (line.kind === 'sense' ? [`${line.pos} ${line.text}`] : []))
+    if (senses.length > 0) return senses.slice(0, 3).join('　')
+    const texts = lines.flatMap((line) => (line.kind === 'text' ? [line.text] : []))
+    return texts.join(' ').slice(0, 200)
+}
+
 /** The paragraphs of a checked answer, each line cut at what changed. */
 export function cutAtChanges(segments: VersionSegment[]): ResultParagraph[] {
     const lines: VersionSegment[][] = [[]]

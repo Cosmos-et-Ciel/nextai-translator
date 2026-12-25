@@ -219,6 +219,17 @@ pub async fn hide_translator_window() {
     do_hide_translator_window();
 }
 
+/// The translator window lost the focus and is set to hide then. It stays
+/// when another window of ours took the focus: the popup explains a word in
+/// it, the settings change what it does.
+#[tauri::command]
+#[specta::specta]
+pub async fn auto_hide_translator_window() {
+    if !is_translator_foreground() {
+        do_hide_translator_window();
+    }
+}
+
 pub fn delete_thumb() {
     match APP_HANDLE.get() {
         Some(handle) => match handle.get_webview_window(THUMB_WIN_NAME) {
@@ -1128,6 +1139,9 @@ pub fn get_translator_window(
                 tauri::WebviewUrl::App("src/tauri/index.html".into()),
             )
             .title("NextAI Translator")
+            // Pictures and texts are dropped into the page, which hears of
+            // it only without Tauri's own handler.
+            .disable_drag_drop_handler()
             .fullscreen(false)
             .inner_size(620.0, 700.0)
             .min_inner_size(540.0, TRANSLATOR_MIN_HEIGHT)
@@ -1576,7 +1590,7 @@ struct InlineShownPayload {
     motion_speed: f64,
     /// The selected text to look up...
     text: Option<String>,
-    /// ...or the full window's lookup, a `LookupHandoff` as JSON.
+    /// ...or the full window's lookup, a `LookupState` as JSON.
     handoff: Option<String>,
 }
 
@@ -1799,7 +1813,7 @@ fn place_inline_lookup_window(
 enum InlineContent {
     /// A selection to look up, next to its anchor.
     Text(String, Option<LookupAnchor>),
-    /// The full window's lookup (a `LookupHandoff` as JSON), where the
+    /// The full window's lookup (a `LookupState` as JSON), where the
     /// popup's window is.
     Handoff(String),
 }
@@ -1969,7 +1983,7 @@ pub fn fit_inline_lookup(height: f64) -> bool {
 /// Back from the full window to the popup: it returns where it was before
 /// it was expanded, or else to the full window's corner - not to the
 /// button that was clicked. `handoff` is what the full window shows (a
-/// `LookupHandoff` as JSON), for the popup to go on with.
+/// `LookupState` as JSON), for the popup to go on with.
 #[tauri::command]
 #[specta::specta]
 pub async fn show_inline_lookup_window_command(handoff: String) {
@@ -2003,7 +2017,7 @@ pub async fn show_inline_lookup_window_command(handoff: String) {
 
 /// From the popup to the full window, which opens where the popup's card
 /// was (unless the user fixed its position) and takes over its lookup
-/// (`handoff`: a `LookupHandoff` as JSON). The popup's place is kept for the
+/// (`handoff`: a `LookupState` as JSON). The popup's place is kept for the
 /// way back.
 #[tauri::command]
 #[specta::specta]

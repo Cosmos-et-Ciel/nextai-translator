@@ -1,13 +1,4 @@
-import {
-    type MouseEvent as ReactMouseEvent,
-    useCallback,
-    useEffect,
-    useLayoutEffect,
-    useMemo,
-    useRef,
-    useState,
-    useSyncExternalStore,
-} from 'react'
+import { type MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { designTokens } from '../../design/tokens'
 import { useCurrentThemeType } from '../../hooks/useCurrentThemeType'
 import { useSettings } from '../../hooks/useSettings'
@@ -16,19 +7,17 @@ import { DEFAULT_MOTION_SPEED } from '../../motionSpeed'
 import { type AccentPalette, DEFAULT_ACCENT_PALETTE } from '../../systemAccent'
 import { isDesktopApp } from '../../utils'
 import type { LookupSession, LookupState } from '../session'
-import { compareVersions } from '../versions'
 import { Answer } from './Answer'
-import { canExplain, Dock, MODES, type PanelName } from './Dock'
+import { Dock, MODES, type PanelName } from './Dock'
 import { dragWindowEdge, useWindowDrag } from './drag'
-import { isScrolledToBottom } from './fit'
+import { canExplain, Explanation } from './Explanation'
 import { Fold } from './Fold'
+import { useChanges, useCopy, useEscape, useReading } from './hooks'
 import { Icon } from './icons'
-import { QUICK_TARGETS, shortLangName } from './languages'
+import { LanguagePicker } from './LanguagePicker'
 import { useCardMotion } from './motion'
 import { cardOrigin, type InlinePlacement } from './placement'
-import { Rail } from './Rail'
 import { SpeakButton } from './SpeakButton'
-import { statusOf } from './status'
 import { type CardStyles, FRAME_PADDING, useCardStyles } from './styles'
 import { useSavedWidth, useWindowFit, type WindowFit } from './windowFit'
 
@@ -127,7 +116,7 @@ export function LookupCard(props: LookupCardProps) {
                 <div
                     key={enterTick}
                     ref={cardRef}
-                    className={`${styles.card} ${isRevealing ? styles.cardRevealing : ''} ${exit}`}
+                    className={`${styles.surface} ${styles.card} ${isRevealing ? styles.cardRevealing : ''} ${exit}`}
                     onMouseDown={handleDrag}
                 >
                     <CardContent {...props} state={state} styles={styles} fit={fit} isDesktop={isDesktop} />
@@ -175,9 +164,8 @@ function CardContent({
     useEffect(() => setPanel(undefined), [source, refreshTick])
     useEffect(() => setPanel((current) => (current === 'check' ? undefined : current)), [mode, targetLang])
 
+    useEscape(panel === 'languages', () => setPanel(undefined))
     useShortcuts({
-        isLanguagesOpen: panel === 'languages',
-        closeLanguages: () => setPanel(undefined),
         copy,
         replace: replace && text && !isLoading ? () => replace(text) : undefined,
         expand: onExpand,
@@ -254,7 +242,16 @@ function CardContent({
                 </div>
             </Panel>
             <Panel fit={fit} styles={styles} isOpen={panel === 'languages'}>
-                <Languages state={state} session={session} styles={styles} onDone={() => setPanel(undefined)} />
+                <LanguagePicker
+                    value={targetLang}
+                    onPick={(lang) => {
+                        setPanel(undefined)
+                        session.setTargetLang(lang)
+                    }}
+                    label='目标语言'
+                    styles={styles}
+                    fold={{ isInstant: fit.isAbove, onReserve: fit.reserve }}
+                />
             </Panel>
             <Panel fit={fit} styles={styles} isOpen={panel === 'check' && canExplain(state)}>
                 <Explanation state={state} session={session} styles={styles} />
@@ -299,167 +296,7 @@ function Panel({ fit, styles, isOpen, children }: PanelProps) {
     )
 }
 
-type PanelContentProps = Pick<CardContentProps, 'state' | 'session' | 'styles'>
-
-function Languages({ state, session, styles, onDone }: PanelContentProps & { onDone: () => void }) {
-    const { targetLang } = state
-    const languages = !targetLang || QUICK_TARGETS.includes(targetLang) ? QUICK_TARGETS : [targetLang, ...QUICK_TARGETS]
-    return (
-        <div className={styles.languages} role='radiogroup' aria-label='目标语言'>
-            {languages.map((lang) => (
-                <button
-                    key={lang}
-                    type='button'
-                    role='radio'
-                    aria-checked={lang === targetLang}
-                    className={`${styles.language} ${lang === targetLang ? styles.languageOn : ''}`}
-                    onClick={() => {
-                        onDone()
-                        session.setTargetLang(lang)
-                    }}
-                >
-                    {shortLangName(lang)}
-                </button>
-            ))}
-        </div>
-    )
-}
-
-/** The two versions of a checked answer, and what the model thought. */
-function Explanation({ state, session, styles }: PanelContentProps) {
-    const { thinking, refinement } = state
-    const hasVersions = Boolean(refinement?.refined) && refinement?.status !== 'confirmed'
-    return (
-        <>
-            <div className={styles.panelHead}>
-                {hasVersions && refinement && (
-                    <Rail
-                        items={[
-                            { value: 'refined', label: '精修版' },
-                            { value: 'draft', label: '初稿' },
-                        ]}
-                        value={refinement.showing}
-                        onChange={(version) => session.showVersion(version as 'draft' | 'refined')}
-                        label='版本'
-                        styles={styles}
-                    />
-                )}
-                <span>{statusOf(state)?.hint}</span>
-            </div>
-            {thinking?.text.trim() && (
-                <div className={styles.panel}>
-                    <div className={styles.panelText}>{thinking.text.trim()}</div>
-                </div>
-            )}
-        </>
-    )
-}
-
-/** Copies the answer, and closes the popup afterwards if asked to or set to. */
-function useCopy(session: LookupSession, onClose?: () => void) {
-    const { inlineAutoCloseAfterCopy } = useSettings().settings
-    const [hasCopied, setHasCopied] = useState(false)
-    const timer = useRef<number>()
-    useEffect(() => () => window.clearTimeout(timer.current), [])
-    const copy = useCallback(
-        async (closeAfter = false) => {
-            const { text } = session.getState()
-            if (!text) return
-            session.markUsed()
-            try {
-                await navigator.clipboard.writeText(text)
-            } catch {
-                const area = document.createElement('textarea')
-                area.value = text
-                area.style.position = 'fixed'
-                area.style.opacity = '0'
-                document.body.append(area)
-                area.select()
-                document.execCommand('copy')
-                area.remove()
-            }
-            setHasCopied(true)
-            window.clearTimeout(timer.current)
-            timer.current = window.setTimeout(() => setHasCopied(false), 1600)
-            // Long enough to see the check mark.
-            if (onClose && (closeAfter || inlineAutoCloseAfterCopy)) window.setTimeout(onClose, closeAfter ? 160 : 420)
-        },
-        [session, onClose, inlineAutoCloseAfterCopy]
-    )
-    return { hasCopied, copy }
-}
-
-/**
- * The scroll position of the answer. It stays at the start while text comes
- * in - people read from there - and follows the end only for a reader who
- * has scrolled down to it.
- */
-function useReading({ source, mode, targetLang, text, isLoading, thinking }: LookupState, refreshTick: number) {
-    const answerRef = useRef<HTMLDivElement>(null)
-    const isFollowing = useRef(false)
-    const [hasMore, setHasMore] = useState(false)
-    const measure = useCallback(() => {
-        const element = answerRef.current
-        if (element) setHasMore(!isScrolledToBottom(element, 6))
-    }, [])
-    useLayoutEffect(() => {
-        isFollowing.current = false
-        if (answerRef.current) answerRef.current.scrollTop = 0
-    }, [source, mode, targetLang, refreshTick])
-    useLayoutEffect(() => {
-        const element = answerRef.current
-        if (element && isLoading && isFollowing.current) element.scrollTop = element.scrollHeight
-        measure()
-    }, [text, isLoading, thinking, measure])
-    useEffect(() => {
-        const element = answerRef.current
-        if (!element || typeof ResizeObserver === 'undefined') return
-        const observer = new ResizeObserver(measure)
-        observer.observe(element)
-        return () => observer.disconnect()
-    }, [measure])
-    const onScroll = useCallback(() => {
-        const element = answerRef.current
-        if (element) isFollowing.current = element.scrollTop > 0 && isScrolledToBottom(element)
-        measure()
-    }, [measure])
-    return { answerRef, hasMore, onScroll }
-}
-
-/** Below this the versions are too different for marks to help: the new one just fades in. */
-const MARKABLE = 0.35
-
-/** What a check changed, to mark it when it happens and while the versions are compared. */
-function useChanges({ refinement, text }: LookupState, isComparing: boolean) {
-    const [isNews, setIsNews] = useState(false)
-    const { status, draft } = refinement ?? {}
-    const previous = useRef({ status, draft })
-    useLayoutEffect(() => {
-        const { status: before, draft: draftBefore } = previous.current
-        previous.current = { status, draft }
-        const isNews = status === 'applied' && draft === draftBefore && before !== undefined && before !== 'applied'
-        setIsNews(isNews)
-        if (!isNews) return
-        const timer = window.setTimeout(() => setIsNews(false), 2600)
-        return () => window.clearTimeout(timer)
-    }, [status, draft])
-    const isShown = status === 'applied' && refinement?.showing === 'refined'
-    const comparison = useMemo(
-        () => (isShown && refinement?.refined ? compareVersions(refinement.draft, refinement.refined) : undefined),
-        [isShown, refinement?.draft, refinement?.refined]
-    )
-    const isMarkable = comparison !== undefined && comparison.similarity >= MARKABLE
-    return {
-        changes: isMarkable && (isNews || isComparing) ? comparison.segments : undefined,
-        keepMarks: isComparing,
-        // Another text altogether: replace it as a whole.
-        versionKey: comparison && !isMarkable ? text : 'text',
-    }
-}
-
 interface Shortcuts {
-    isLanguagesOpen: boolean
-    closeLanguages: () => void
     copy: (closeAfter?: boolean) => Promise<void>
     replace?: () => void
     expand?: () => void
@@ -471,21 +308,15 @@ interface Shortcuts {
  * - Ctrl+Shift+Enter: replace the selected text with the answer
  * - Ctrl+Enter: open in the full window
  * - Alt+1..4: switch the mode
- * - Esc: fold the languages away first (the popup's window closes it)
  */
 function useShortcuts(shortcuts: Shortcuts) {
     const latest = useRef(shortcuts)
     latest.current = shortcuts
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent) => {
-            const { isLanguagesOpen, closeLanguages, copy, replace, expand, setMode } = latest.current
+            const { copy, replace, expand, setMode } = latest.current
             const isCommand = event.ctrlKey || event.metaKey
-            if (event.key === 'Escape') {
-                if (!isLanguagesOpen) return
-                event.preventDefault()
-                event.stopImmediatePropagation()
-                closeLanguages()
-            } else if (isCommand && !event.altKey && event.key.toLowerCase() === 'c') {
+            if (isCommand && !event.altKey && event.key.toLowerCase() === 'c') {
                 if (!event.shiftKey && window.getSelection()?.toString()) return
                 event.preventDefault()
                 void copy(event.shiftKey)
@@ -500,7 +331,6 @@ function useShortcuts(shortcuts: Shortcuts) {
                 setMode(next.mode)
             }
         }
-        // Capture: before the popup window's own Esc handler on the document.
         document.addEventListener('keydown', onKeyDown, true)
         return () => document.removeEventListener('keydown', onKeyDown, true)
     }, [])

@@ -17,9 +17,6 @@ import { createUseStyles } from 'react-jss'
 import { open } from '@tauri-apps/plugin-shell'
 import { usePinned } from '../../common/hooks/usePinned'
 import { isMacOS, isTauri, isWindows } from '@/common/utils'
-import { useSetAtom } from 'jotai'
-
-import { showSettingsAtom } from '@/common/store/setting'
 import { commands } from '../bindings'
 import { trackEvent } from '@aptabase/tauri'
 
@@ -48,15 +45,11 @@ export interface IWindowProps {
 export function Window(props: IWindowProps) {
     const { theme } = useTheme()
 
-    const setShowSettings = useSetAtom(showSettingsAtom)
-
     useEffect(() => {
-        async function handleKeyPress(event: KeyboardEvent) {
+        function handleKeyPress(event: KeyboardEvent) {
             if ((event.metaKey || event.ctrlKey) && event.key === ',') {
                 event.preventDefault()
-                if (isTauri()) {
-                    setShowSettings((prevIsVisible) => !prevIsVisible)
-                }
+                void commands.showSettingsWindowCommand()
             }
         }
 
@@ -65,7 +58,7 @@ export function Window(props: IWindowProps) {
         return () => {
             document.removeEventListener('keydown', handleKeyPress)
         }
-    }, [setShowSettings])
+    }, [])
 
     return (
         <ErrorBoundary FallbackComponent={ErrorFallback}>

@@ -35,14 +35,31 @@ export interface Refinement {
     showing: 'draft' | 'refined'
 }
 
-/** Everything the popup shows about one lookup. */
+/** What the user picked instead of leaving it to the text and the settings. */
+export interface LanguageChoices {
+    /** Corrects the detector, for this text only. */
+    from?: LangCode
+    to?: LangCode
+}
+
+/**
+ * Everything a window shows about one lookup. It is plain data: the full
+ * window goes back to an earlier lookup, and the two windows hand one over
+ * to each other, by restoring its state.
+ */
 export interface LookupState {
+    /** Which lookup this is: another text, mode or language is another one, a retry is not. */
+    view: number
     source: string
+    /** The answer explains this word of the text, as it is used there. */
+    word?: string
     /** A built-in action's mode, or a custom action's id. */
     mode: string
     sourceLang?: LangCode
     targetLang?: LangCode
+    choices: LanguageChoices
     provider: string
+    model?: string
     /** `renderFormatOf` the action: only 'markdown' is rendered as Markdown. */
     renderFormat?: string
     text: string
@@ -64,19 +81,6 @@ export interface LookupState {
     retryAt?: number
     /** Word mode: the word is in the vocabulary. */
     isCollected: boolean
-}
-
-/** A lookup handed over between the popup and the full window. */
-export interface LookupHandoff {
-    source: string
-    mode: string
-    sourceLang?: LangCode
-    targetLang?: LangCode
-    /** The finished answer; empty when there is none yet. */
-    text: string
-    isWordMode: boolean
-    /** No answer yet, and the other window should ask for it. */
-    run: boolean
 }
 
 export interface LookupDeps {
@@ -101,14 +105,23 @@ interface Context {
 
 interface Run {
     source: string
+    word?: string
     mode: string
     /** Nobody chose the mode: the default one applies, whatever it is by now. */
     isDefaultMode: boolean
     controller: AbortController
     /** Ask again even if the answer is known. */
     fresh: boolean
-    /** The user agreed to send a long selection. */
+    /** The user means to send it, however long it is. */
     confirmed: boolean
+}
+
+export interface OpenOptions {
+    /** The user works through one text after another: mode and target language stay. */
+    keepChoices?: boolean
+    mode?: string
+    /** Typed or pasted on purpose: no question about its length. */
+    confirmed?: boolean
 }
 
 interface Plan extends Context {
@@ -134,8 +147,10 @@ const REASONING_INTERVAL_MS = 150
 const COMPLETE = ['stop', 'eos', 'end_turn', 'STOP']
 const CUT = ['length', 'max_tokens']
 
-const BLANK = {
+export const BLANK = {
+    word: undefined,
     provider: '',
+    model: undefined,
     renderFormat: undefined,
     text: '',
     isWordMode: false,
@@ -178,31 +193,38 @@ function paced<T>(apply: (value: T) => void, interval: number) {
     }
 }
 
-/** The action the popup falls back on when the database has none for a mode. */
+/** An explanation comes with lists and emphasis, whatever the action asks for. */
+function formatOf({ word }: Run, action: Action) {
+    return word === undefined ? renderFormatOf(action) : 'markdown'
+}
+
+/** The action to fall back on when the database has none for a mode. */
 function builtinAction(mode: string): Action {
     const now = Date.now().toString()
     return { idx: 0, name: mode, mode: mode as TranslateMode, createdAt: now, updatedAt: now }
 }
 
 /**
- * One popup's lookups: takes a text, decides the direction, asks the model,
- * and keeps the state the popup shows. It knows nothing about windows or
+ * One window's lookups: takes a text, decides the direction, asks the model,
+ * and keeps the state the window shows. It knows nothing about windows or
  * React; `subscribe` and `getState` plug into `useSyncExternalStore`.
  *
  * With thinking on, the first answer is asked for without it, so it starts
  * at once; the thinking model then checks that draft (`Refinement`).
  */
 export class LookupSession {
-    private state: LookupState = { ...BLANK, source: '', mode: 'translate' }
+    private state: LookupState = { ...BLANK, view: 0, source: '', mode: 'translate', choices: {} }
+    private views = 0
     private readonly listeners = new Set<() => void>()
     private readonly cache = new ResultCache()
     /** What the cached answers were made with; other settings void them. */
     private cacheContext = ''
     private context?: Context
+    private loading?: Promise<Context>
     private defaultMode = 'translate'
     private run?: Run
-    /** A target language the user picked in the popup, for this text only. */
-    private picked?: LangCode
+    /** The text the target language was picked for. */
+    private pickedFor = ''
     /** The language of the text, once something settled it. */
     private known?: { source: string; lang: LangCode }
     private isOpen = false
@@ -215,7 +237,11 @@ export class LookupSession {
     private historyEntry?: { key: string; id: Promise<number | undefined> }
 
     constructor(private readonly deps: LookupDeps) {
-        void this.loadContext().catch(() => undefined)
+        this.loadContext()
+            .then(() => {
+                if (!this.state.source) this.set({ mode: this.defaultMode })
+            })
+            .catch(() => undefined)
     }
 
     getState = (): LookupState => this.state
@@ -229,42 +255,88 @@ export class LookupSession {
 
     // ---- What the user does ----
 
-    /**
-     * A new selection. It starts in the default mode and direction again,
-     * unless the popup is pinned (`keepChoices`): then the user is working
-     * through one text after another.
-     */
-    open(source: string, { keepChoices = false } = {}) {
-        const mode = keepChoices ? this.state.mode : this.defaultMode
-        const isSame = sameSource(source, this.state.source) && mode === this.state.mode
-        const wasPicked = this.picked !== undefined
+    /** A new text, in the default mode and direction unless told otherwise. */
+    open(source: string, { keepChoices = false, mode: wanted, confirmed }: OpenOptions = {}) {
+        const { state } = this
+        const mode = wanted ?? (keepChoices ? state.mode : this.defaultMode)
+        const isSameText = sameSource(source, state.source)
         this.isOpen = true
-        if (!sameSource(source, this.state.source)) this.autoRetried.clear()
-        if (!keepChoices) this.picked = undefined
+        if (!isSameText) this.autoRetried.clear()
         // Reopened on an answer that is still coming in: let it.
-        if (isSame && this.state.isLoading && (keepChoices || !wasPicked)) return
+        const isSame = isSameText && mode === state.mode && !state.word
+        if (isSame && state.isLoading && (keepChoices || !state.choices.to)) return
         this.context = undefined
-        this.start(source, mode, { isDefaultMode: !keepChoices })
+        const { from, to } = state.choices
+        this.start(source, mode, {
+            isDefaultMode: !keepChoices && !wanted,
+            confirmed,
+            choices: keepChoices ? { from: isSameText ? from : undefined, to } : {},
+        })
+    }
+
+    /** Back to a window without a text. */
+    clear() {
+        this.end()
+        const { to } = this.state.choices
+        this.set({ ...BLANK, source: '', sourceLang: undefined, targetLang: undefined, choices: { to } })
     }
 
     setMode(mode: string) {
-        if (mode === this.state.mode) return
-        this.start(this.state.source, mode)
+        const { source, mode: current, word } = this.state
+        if (mode !== current || word) this.start(source, mode)
     }
 
-    setTargetLang(lang: LangCode) {
-        if (lang === this.state.targetLang) return
-        this.picked = lang
-        this.start(this.state.source, this.state.mode)
+    /** `undefined`: whatever suits the text. */
+    setTargetLang(to?: LangCode) {
+        const { source, mode, word, targetLang } = this.state
+        const choices = { ...this.state.choices, to }
+        if (to === this.state.choices.to) return
+        this.pickedFor = source
+        // Already going that way: only remember it.
+        if (to && to === targetLang) this.set({ choices })
+        else this.start(source, mode, { word, choices })
+    }
+
+    /** Overrules the detector for this text; `undefined` asks it again. */
+    setSourceLang(from?: LangCode) {
+        const { source, mode, word, sourceLang } = this.state
+        const choices = { ...this.state.choices, from }
+        if (from === this.state.choices.from) return
+        this.known = from && { source, lang: from }
+        if (from && from === sourceLang) this.set({ choices })
+        else this.start(source, mode, { word, choices })
+    }
+
+    /** Translates the answer back. */
+    swap() {
+        const { text, mode, isWordMode, isLoading, sourceLang, targetLang } = this.state
+        if (!text.trim() || isWordMode || isLoading || !sourceLang || !targetLang) return
+        this.known = { source: text, lang: targetLang }
+        this.pickedFor = text
+        this.start(text, mode, { choices: { to: sourceLang } })
+    }
+
+    /** Explains a word of the text as it is used there; without one, back to the whole text. */
+    explain(word?: string) {
+        const { source, mode, word: current } = this.state
+        if (word !== current) this.start(source, mode, { word })
     }
 
     retry() {
-        this.start(this.state.source, this.state.mode, { fresh: true, confirmed: true })
+        const { source, mode, word } = this.state
+        this.start(source, mode, { word, fresh: true, confirmed: true })
     }
 
     /** Sends a long selection that was held back. */
     confirmLong() {
-        this.start(this.state.source, this.state.mode, { confirmed: true })
+        const { source, mode, word } = this.state
+        this.start(source, mode, { word, confirmed: true })
+    }
+
+    /** The settings or the actions changed: has them ready for the next run. */
+    refresh() {
+        this.context = undefined
+        this.loadContext().catch(() => undefined)
     }
 
     /** Stops the answer and keeps what is there. */
@@ -323,36 +395,44 @@ export class LookupSession {
         }
     }
 
-    // ---- To and from the full window ----
+    // ---- Lookups from before, and from elsewhere ----
 
-    handOver(): LookupHandoff {
-        const { source, mode, sourceLang, targetLang, text, isWordMode, isLoading } = this.state
-        return { source, mode, sourceLang, targetLang, text: isLoading ? '' : text, isWordMode, run: isLoading }
+    /** Shows a lookup as it was. One that was cut short goes on where it can. */
+    restore(state: LookupState) {
+        const { source, mode, word, sourceLang, targetLang, choices } = state
+        this.end()
+        this.isOpen = true
+        this.isUsed = false
+        this.pickedFor = choices.to === targetLang ? source : ''
+        if (sourceLang) this.known = { source, lang: sourceLang }
+        // What a state from the other window does not have is not even named in it.
+        this.set({ ...BLANK, sourceLang: undefined, targetLang: undefined, ...state, retryAt: undefined })
+        if (state.isLoading || state.refinement?.status === 'running') this.start(source, mode, { word, choices })
     }
 
-    takeOver(handoff: LookupHandoff) {
-        const { source, mode, sourceLang, targetLang, text, isWordMode } = handoff
-        this.isOpen = true
-        this.picked = targetLang
-        if (sourceLang) this.known = { source, lang: sourceLang }
-        if (!text && source.trim()) {
-            this.context = undefined
-            this.start(source, mode)
-            return
-        }
-        this.end()
-        this.isUsed = false
-        this.set({ ...BLANK, source, mode, sourceLang, targetLang, text, isWordMode })
-        void this.loadContext()
-            .then(({ settings, actions }) => {
-                if (this.state.source !== source || this.state.mode !== mode) return
-                const action = this.actionFor(mode, actions)
-                this.set({
-                    provider: action.provider ?? settings.provider,
-                    renderFormat: renderFormatOf(action),
-                })
+    /** Shows a lookup from the other window or the history: a new one here. */
+    takeOver(state: LookupState) {
+        const { source, mode, targetLang, word, text, error, thinking, refinement } = state
+        const isAnswered = Boolean(text) && !error && !state.isLoading && !state.isStopped
+        if (isAnswered && targetLang) {
+            const { status } = refinement ?? {}
+            this.cache.put(ResultCache.key(source, mode, targetLang, word), {
+                text,
+                isWordMode: state.isWordMode,
+                model: state.model,
+                isCut: state.isCut,
+                thinking:
+                    thinking?.endedAt === undefined
+                        ? undefined
+                        : { ms: thinking.endedAt - thinking.startedAt, text: thinking.text },
+                refinement:
+                    refinement?.refined && (status === 'confirmed' || status === 'applied' || status === 'offered')
+                        ? { verdict: status, draft: refinement.draft, refined: refinement.refined }
+                        : undefined,
             })
-            .catch(() => undefined)
+        }
+        this.refresh()
+        this.restore({ ...state, view: ++this.views })
     }
 
     // ---- One run ----
@@ -373,25 +453,46 @@ export class LookupSession {
     private start(
         source: string,
         mode: string,
-        { fresh = false, confirmed = false, isDefaultMode = false }: Partial<Run> = {}
+        {
+            word,
+            choices = this.state.choices,
+            fresh = false,
+            confirmed = false,
+            isDefaultMode = false,
+        }: Partial<Run> & { choices?: LanguageChoices } = {}
     ) {
         this.end()
-        if (!source.trim()) return
-        const run: Run = { source, mode, fresh, confirmed, isDefaultMode, controller: new AbortController() }
+        // Nothing to look up yet; the choices count for what comes.
+        if (!source.trim()) {
+            this.set({ mode, choices })
+            return
+        }
+        const run: Run = { source, word, mode, fresh, confirmed, isDefaultMode, controller: new AbortController() }
         this.run = run
         this.isUsed = false
-        const isSameText = sameSource(source, this.state.source)
+        const { state } = this
+        const isSameText = sameSource(source, state.source)
+        const isSameView =
+            isSameText &&
+            mode === state.mode &&
+            word === state.word &&
+            choices.from === state.choices.from &&
+            choices.to === state.choices.to
         this.set({
             ...BLANK,
+            view: isSameView ? state.view : ++this.views,
             source,
+            word,
             mode,
-            sourceLang: isSameText ? this.state.sourceLang : undefined,
-            targetLang: isSameText ? this.state.targetLang : undefined,
+            choices,
+            sourceLang: this.knownLang(source) ?? (isSameText ? state.sourceLang : undefined),
+            targetLang: isSameText ? state.targetLang : undefined,
             isLoading: true,
         })
         // An answer that is already known shows at once, without a frame of skeleton.
-        if (this.context && this.known?.source === source) {
-            const plan = this.plan(run, this.context, this.known.lang)
+        const lang = this.knownLang(source)
+        if (this.context && lang) {
+            const plan = this.plan(run, this.context, lang)
             const known = fresh ? undefined : this.cache.get(plan.key)
             if (known) {
                 this.showKnown(run, plan, known)
@@ -405,6 +506,15 @@ export class LookupSession {
     }
 
     private async loadContext(): Promise<Context> {
+        const loading = this.readContext()
+        this.loading = loading
+        const context = await loading
+        // Read again in the meantime: that one counts.
+        if (this.loading === loading) this.context = context
+        return context
+    }
+
+    private async readContext(): Promise<Context> {
         const [settings, actions] = await Promise.all([this.deps.getSettings(), this.deps.getActions()])
         const defaultMode = settings.defaultTranslateMode as string | undefined
         this.defaultMode = defaultMode && defaultMode !== 'nop' ? defaultMode : 'translate'
@@ -422,21 +532,34 @@ export class LookupSession {
         return actions.find((it) => it.mode === mode || String(it.id) === mode) ?? builtinAction(mode)
     }
 
-    private plan({ source, mode }: Run, context: Context, from: LangCode): Plan {
-        const to = targetLangFor(mode, from, this.picked, context.settings)
+    private knownLang(source: string) {
+        return this.known && sameSource(this.known.source, source) ? this.known.lang : undefined
+    }
+
+    /** The target language was picked for an earlier text, and kept for this one. */
+    private get isCarried() {
+        return !sameSource(this.pickedFor, this.state.source)
+    }
+
+    private plan(run: Run, context: Context, from: LangCode): Plan {
+        const { source, word } = run
+        // The translate action knows how to explain a word; like any
+        // explanation, it is written in the reader's language.
+        const [mode, direction] = word === undefined ? [run.mode, run.mode] : ['translate', 'analyze']
+        const to = targetLangFor(direction, from, this.state.choices.to, context.settings, this.isCarried)
         return {
             ...context,
             action: this.actionFor(mode, context.actions),
             from,
             to,
-            key: ResultCache.key(source, mode, to),
+            key: ResultCache.key(source, mode, to, word),
         }
     }
 
     /** The language to name in the request, waiting for a detector only if it matters. */
-    private async resolveLanguage(run: Run, settings: ISettings): Promise<LangCode> {
-        const { source, mode } = run
-        if (this.known?.source === source) return this.known.lang
+    private async resolveLanguage({ source, mode, word }: Run, settings: ISettings): Promise<LangCode> {
+        const known = this.knownLang(source)
+        if (known) return known
         const detected = this.deps.detectLang(source).then((lang) => {
             if (this.state.source === source) {
                 this.known = { source, lang }
@@ -444,7 +567,9 @@ export class LookupSession {
             }
             return lang
         })
-        if (needsDetection(source, mode, this.picked, settings)) return detected
+        const { to } = this.state.choices
+        // The prompt for a word names the language it comes from.
+        if (word !== undefined || needsDetection(source, mode, to, settings, this.isCarried)) return detected
         detected.catch(() => undefined)
         return guessLang(source)
     }
@@ -459,7 +584,6 @@ export class LookupSession {
 
         const context = this.context ?? (await this.loadContext())
         if (!isCurrent()) return finish('superseded')
-        this.context = context
         if (run.isDefaultMode && run.mode !== this.defaultMode) {
             run.mode = this.defaultMode
             this.set({ mode: run.mode })
@@ -470,7 +594,7 @@ export class LookupSession {
         const plan = this.plan(run, context, from)
         const { action } = plan
         const provider = action.provider ?? settings.provider
-        this.set({ targetLang: plan.to, provider, renderFormat: renderFormatOf(action) })
+        this.set({ targetLang: plan.to, provider, renderFormat: formatOf(run, action) })
 
         const known = run.fresh ? undefined : this.cache.get(plan.key)
         if (known) {
@@ -484,9 +608,11 @@ export class LookupSession {
         }
 
         const model = await this.deps.getModel(action, settings).catch(() => '')
-        const isEntry = action.mode === 'translate' && isWord(source, from)
+        // An entry or an explanation is quick to read and quick to ask again.
+        const isEntry = run.word !== undefined || (action.mode === 'translate' && isWord(source, from))
         const isDraft = await this.wantsDraft(plan, `${provider}/${model}`)
         if (!isCurrent()) return finish('superseded')
+        this.set({ model })
 
         const text = paced(
             (partial: Answer) => this.set({ text: partial.text, isWordMode: partial.isWordMode }),
@@ -530,6 +656,7 @@ export class LookupSession {
         const result: LookupResult = {
             text: answer.text,
             isWordMode: answer.isWordMode,
+            model,
             isCut: CUT.includes(answer.reason),
             thinking: thinking && {
                 ms: (thinking.endedAt ?? Date.now()) - thinking.startedAt,
@@ -544,7 +671,7 @@ export class LookupSession {
             isCut: Boolean(result.isCut),
             thinking: this.endedThinking(),
         })
-        void this.keepHistory(plan, result, model)
+        void this.keepHistory(run, plan, result, model)
         if (result.isWordMode) void this.meetWord(run, plan, result.text)
         if (isDraft && !isEntry && !result.isCut && !answer.isThoughtOut) await this.refine(run, plan, result, model)
     }
@@ -580,6 +707,7 @@ export class LookupSession {
                     action,
                     signal,
                     text: run.source,
+                    selectedWord: run.word,
                     detectFrom: from,
                     detectTo: to,
                     onStatusCode: (code) => {
@@ -594,7 +722,7 @@ export class LookupSession {
                     onMessage: async ({ content, isWordMode, isFullText }) => {
                         if (signal.aborted || !content) return
                         answer.text = isFullText ? content : answer.text + content
-                        answer.isWordMode = isWordMode
+                        answer.isWordMode = isWordMode && !run.word
                         on.onText?.({ ...answer })
                     },
                     onFinish: settle,
@@ -641,7 +769,8 @@ export class LookupSession {
         this.set({
             targetLang: to,
             provider: action.provider ?? settings.provider,
-            renderFormat: renderFormatOf(action),
+            model: result.model,
+            renderFormat: formatOf(run, action),
             isLoading: false,
             text: result.text,
             isWordMode: result.isWordMode,
@@ -659,7 +788,7 @@ export class LookupSession {
             return
         }
         // The popup closed before the check was done; there is time now.
-        if (refinement || result.isCut) return
+        if (refinement || result.isCut || run.word) return
         void (async () => {
             const provider = action.provider ?? settings.provider
             const model = await this.deps.getModel(action, settings).catch(() => '')
@@ -708,14 +837,18 @@ export class LookupSession {
             thinking: { ms: Date.now() - startedAt, text: thinking?.text ?? '' },
             refinement: { verdict: status, draft, refined },
         })
-        if (status === 'applied') void this.keepHistory(plan, { ...result, text }, model)
+        if (status === 'applied') void this.keepHistory(run, plan, { ...result, text }, model)
     }
 
     // ---- What outlives the popup ----
 
-    private async keepHistory(plan: Plan, { text, isWordMode }: LookupResult, engineModel: string) {
-        const { action, settings, from, to, key } = plan
-        const { source, sourceLang } = this.state
+    private async keepHistory(
+        run: Run,
+        { action, settings, from, to, key }: Plan,
+        { text, isWordMode }: LookupResult,
+        engineModel: string
+    ) {
+        const { sourceLang } = this.state
         try {
             if (this.historyEntry?.key === key) {
                 const id = await this.historyEntry.id
@@ -723,7 +856,7 @@ export class LookupSession {
                 return
             }
             const created = this.deps.history.create({
-                text: source,
+                text: run.word ?? run.source,
                 translatedText: text,
                 sourceLang: sourceLang ?? from,
                 targetLang: to,
@@ -733,6 +866,7 @@ export class LookupSession {
                 provider: action.provider ?? settings.provider,
                 engineModel,
                 wordMode: isWordMode,
+                renderFormat: formatOf(run, action),
             })
             this.historyEntry = { key, id: created.then((item) => item.id) }
             await this.historyEntry.id

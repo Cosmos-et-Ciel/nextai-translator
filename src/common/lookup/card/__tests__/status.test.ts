@@ -1,17 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import type { LookupState } from '../../session'
+import { BLANK, type LookupState } from '../../session'
 import { secondsBetween, statusOf } from '../status'
 
 const state = (values: Partial<LookupState>): LookupState => ({
+    ...BLANK,
+    view: 0,
     source: 'text',
     mode: 'translate',
-    provider: 'OpenAI',
+    choices: {},
     text: '译文',
-    isWordMode: false,
-    isLoading: false,
-    isStopped: false,
-    isCut: false,
-    isCollected: false,
     ...values,
 })
 const thinking = { startedAt: 1000, endedAt: 4250, text: '' }

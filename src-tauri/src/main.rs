@@ -39,11 +39,13 @@ use crate::ax_context::{read_ax_context_narrow, read_ax_context_wide};
 use crate::config::{clear_config_cache, get_config_content, ConfigUpdatedEvent};
 use crate::fetch::{fetch_stream, init_abort_listener, log_perf_line};
 use crate::lang::detect_lang;
-use crate::ocr::{cut_image, finish_ocr, screenshot, start_ocr};
+use crate::mouse_hook::offer_lookup;
+use crate::ocr::{cut_image, finish_ocr, recognize_image, screenshot, start_ocr};
 use crate::tts::synthesize_local_tts;
 use crate::windows::{
-    dismiss_inline_lookup_window, expand_inline_lookup, fit_inline_lookup, get_inline_lookup_shown,
-    get_system_accent, get_translator_window_always_on_top, get_writing_indicator_pending_lang,
+    auto_hide_translator_window, dismiss_inline_lookup_window, expand_inline_lookup,
+    fit_inline_lookup, get_inline_lookup_shown, get_system_accent,
+    get_translator_window_always_on_top, get_writing_indicator_pending_lang,
     hide_inline_lookup_window, hide_quick_translator_window, hide_translator_window,
     hide_writing_indicator, recover_webview_visibility, set_inline_lookup_pinned,
     show_action_manager_window, show_history_window, show_inline_lookup_window_command,
@@ -243,6 +245,7 @@ fn main() {
             detect_lang,
             screenshot,
             hide_translator_window,
+            auto_hide_translator_window,
             hide_inline_lookup_window,
             dismiss_inline_lookup_window,
             fit_inline_lookup,
@@ -258,6 +261,8 @@ fn main() {
             start_ocr,
             finish_ocr,
             cut_image,
+            recognize_image,
+            offer_lookup,
             synthesize_local_tts,
             recover_webview_visibility,
             get_system_accent,

@@ -46,6 +46,8 @@ export interface HistoryItem {
     engineModel?: string
     favorite: boolean
     wordMode?: boolean
+    /** How the answer was shown (`renderFormatOf`); absent for plain text. */
+    renderFormat?: string
     tokenCount?: number
     createdAt: number
     updatedAt: number
