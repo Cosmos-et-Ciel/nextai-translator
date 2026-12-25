@@ -6,6 +6,7 @@
 mod ax_context;
 mod config;
 mod fetch;
+mod foreground;
 mod insertion;
 mod lang;
 mod mouse_hook;
@@ -47,7 +48,7 @@ use crate::windows::{
     fit_inline_lookup, get_inline_lookup_shown, get_system_accent,
     get_translator_window_always_on_top, get_writing_indicator_pending_lang,
     hide_inline_lookup_window, hide_quick_translator_window, hide_translator_window,
-    hide_writing_indicator, recover_webview_visibility, set_inline_lookup_pinned,
+    hide_writing_indicator, paint_title_bar, recover_webview_visibility, set_inline_lookup_pinned,
     show_action_manager_window, show_history_window, show_inline_lookup_window_command,
     show_quick_translator_window_command, show_settings_window_command,
     show_translator_window_command, show_translator_window_with_selected_text_command,
@@ -156,7 +157,7 @@ fn launch_ipc_server(server: &Server) {
             utils::send_text(selected_text);
             remember_active_window();
             let window = windows::show_translator_window(false, true, false);
-            window.set_focus().unwrap();
+            foreground::bring_to_front(&window);
             utils::show();
         }
         let response = HttpResponse::from_string("ok");
@@ -267,6 +268,7 @@ fn main() {
             synthesize_local_tts,
             recover_webview_visibility,
             get_system_accent,
+            paint_title_bar,
         ])
         .events(tauri_specta::collect_events![
             CheckUpdateEvent,
@@ -317,7 +319,15 @@ fn main() {
             install_panic_hook(app_handle.clone());
             init_abort_listener(app_handle);
             tray::create_tray(&app_handle)?;
-            app_handle.plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
+            app_handle.plugin(
+                tauri_plugin_global_shortcut::Builder::new()
+                    .with_handler(|_, _, event| {
+                        if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                            foreground::keep_menus_closed();
+                        }
+                    })
+                    .build(),
+            )?;
             app_handle.plugin(tauri_plugin_updater::Builder::new().build())?;
             // create thumb window
             let thumb = windows::get_thumb_window(0, 0);
@@ -356,8 +366,8 @@ fn main() {
             } else {
                 let window = get_translator_window(false, false, false);
                 windows::watch_webview_failures(&window);
-                window.set_focus().unwrap();
                 window.show().unwrap();
+                foreground::bring_to_front(&window);
             }
             if !query_accessibility_permissions() {
                 if let Some(window) = app.get_webview_window(TRANSLATOR_WIN_NAME) {

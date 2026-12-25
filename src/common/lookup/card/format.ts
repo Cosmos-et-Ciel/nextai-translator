@@ -1,3 +1,4 @@
+import { tidyEntry } from '../entry'
 import type { VersionSegment } from '../versions'
 
 /**
@@ -22,6 +23,12 @@ const PHONETIC_WITH_TAG = /^\[([^\]]{1,24})\]\s*·\s*(.*)$/
 const PHONETIC_ONLY = /^[·\s]*\/[^/]+\/\s*$/
 const SENSE = /^\[([^\]]{1,24})\]\s*(.+)$/
 const LABEL = /^(例句|词源|释义|Examples?|Etymology|Definitions?)\s*[:：]\s*$/i
+/** The headings are part of the card, which speaks Chinese whatever the entry is written in. */
+const LABELS: [RegExp, string][] = [
+    [/^example/i, '例句'],
+    [/^etymology/i, '词源'],
+    [/^definition/i, '释义'],
+]
 const EXAMPLE = /^(\d{1,2})\s*[.、．)）]\s*(\S.*)$/
 
 /** "A sentence.(它的译文。)" in two; the translation may still be coming in. */
@@ -46,7 +53,10 @@ function parseEntryLine(line: string): ResultLine {
     const tagged = line.match(PHONETIC_WITH_TAG)
     if (tagged) return { kind: 'phonetic', tag: tagged[1], text: tagged[2].trim() }
     if (PHONETIC_ONLY.test(line)) return { kind: 'phonetic', text: line.replace(/^[·\s]+/, '') }
-    if (LABEL.test(line)) return { kind: 'label', text: line.replace(/\s*[:：]\s*$/, '') }
+    if (LABEL.test(line)) {
+        const label = LABELS.find(([pattern]) => pattern.test(line))
+        return { kind: 'label', text: label ? label[1] : line.replace(/\s*[:：]\s*$/, '') }
+    }
     const sense = line.match(SENSE)
     if (sense) return { kind: 'sense', pos: sense[1], text: sense[2] }
     const example = line.match(EXAMPLE)
@@ -55,7 +65,9 @@ function parseEntryLine(line: string): ResultLine {
 }
 
 export function parseResultParagraphs(text: string, wordMode: boolean): ResultParagraph[] {
-    const normalized = text.replace(/\r\n?/g, '\n').trim()
+    const plain = text.replace(/\r\n?/g, '\n').trim()
+    // Entries kept before this was done to every answer still need it.
+    const normalized = wordMode ? tidyEntry(plain) : plain
     if (!normalized) return []
     let headwordTaken = !wordMode
     return normalized

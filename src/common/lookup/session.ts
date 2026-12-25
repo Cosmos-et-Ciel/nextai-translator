@@ -6,6 +6,7 @@ import type { TranslateMode, TranslateQuery } from '../translate'
 import type { ISettings } from '../types'
 import { beginPerfTrace, finishPerfTrace } from '../perf'
 import { guessLang, isWord, needsDetection, targetLangFor } from './direction'
+import { tidyEntry } from './entry'
 import { classifyInlineError } from './errors'
 import { countChars, isLongText } from './longText'
 import { renderFormatOf } from './renderFormat'
@@ -692,6 +693,7 @@ export class LookupSession {
         const { signal } = run.controller
         const answer: Answer = { text: '', isWordMode: false, isThoughtOut: false, reason: 'closed' }
         let status: number | undefined
+        let raw = ''
         let reasoning = ''
         await new Promise<void>((resolve) => {
             const settle = (reason: string) => {
@@ -721,8 +723,9 @@ export class LookupSession {
                     },
                     onMessage: async ({ content, isWordMode, isFullText }) => {
                         if (signal.aborted || !content) return
-                        answer.text = isFullText ? content : answer.text + content
+                        raw = isFullText ? content : raw + content
                         answer.isWordMode = isWordMode && !run.word
+                        answer.text = answer.isWordMode ? tidyEntry(raw) : raw
                         on.onText?.({ ...answer })
                     },
                     onFinish: settle,

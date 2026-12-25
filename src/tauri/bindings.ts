@@ -195,6 +195,10 @@ export const commands = {
     async getSystemAccent(): Promise<SystemAccent> {
         return await TAURI_INVOKE('get_system_accent')
     },
+    /** The colour ("#rrggbb") of the title bar, or null for the one Windows draws. */
+    async paintTitleBar(color: string | null): Promise<null> {
+        return await TAURI_INVOKE('paint_title_bar', { color })
+    },
 }
 
 /** user-defined events **/

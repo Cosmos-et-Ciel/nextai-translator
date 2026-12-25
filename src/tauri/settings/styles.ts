@@ -58,10 +58,6 @@ export const useSettingsStyles = createUseStyles({
         cursor: 'default',
         userSelect: 'none',
     },
-    // Mica shows through between the cards.
-    'windowClear': {
-        background: 'transparent',
-    },
 
     // ---- The list of pages ----
 

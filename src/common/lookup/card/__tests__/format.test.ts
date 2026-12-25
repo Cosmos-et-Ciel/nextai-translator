@@ -59,12 +59,24 @@ describe('parseResultParagraphs', () => {
         ])
     })
 
+    it('reads an entry whose format was taken literally', () => {
+        const answer = '<serendipity>\n[英语]· / <ˌserənˈdɪpəti> /\n[<n.>] <机缘巧合>'
+        expect(parseResultParagraphs(answer, true)).toEqual([
+            [
+                { kind: 'headword', text: 'serendipity' },
+                { kind: 'phonetic', tag: '英语', text: '/ ˌserənˈdɪpəti /' },
+                { kind: 'sense', pos: 'n.', text: '机缘巧合' },
+            ],
+        ])
+        expect(parseResultParagraphs('<b>', false)).toEqual([[{ kind: 'text', text: '<b>' }]])
+    })
+
     it('recognises an untagged phonetic line and English labels', () => {
         const answer = 'run\n/ rʌn /\n[v.] 跑 / to move fast\nExamples:\n1. I run daily.'
         const [paragraph] = parseResultParagraphs(answer, true)
         expect(paragraph[1]).toEqual({ kind: 'phonetic', text: '/ rʌn /' })
         expect(paragraph[2]).toEqual({ kind: 'sense', pos: 'v.', text: '跑 / to move fast' })
-        expect(paragraph[3]).toEqual({ kind: 'label', text: 'Examples' })
+        expect(paragraph[3]).toEqual({ kind: 'label', text: '例句' })
         expect(paragraph[4]).toEqual({ kind: 'example', mark: '1', text: 'I run daily.' })
     })
 

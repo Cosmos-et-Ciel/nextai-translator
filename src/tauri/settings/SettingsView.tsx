@@ -83,7 +83,8 @@ export function SettingsView() {
         <SettingsEditorProvider value={editor}>
             <NavContext.Provider value={nav}>
                 <Surface
-                    className={`${styles.window} ${enableBackgroundBlur ? styles.windowClear : ''}`}
+                    className={styles.window}
+                    isClear={enableBackgroundBlur}
                     style={{ zoom: (uiFontSize || 14) / 14 } as CSSProperties}
                 >
                     <Navigation

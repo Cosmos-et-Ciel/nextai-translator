@@ -331,15 +331,15 @@ export async function translate(query: TranslateQuery) {
                         所有含义（含词性）、
                         双语示例，至少三条例句。
                         如果你认为单词拼写错误，请提示我最可能的正确拼写，
-                        否则请严格按照下面格式给到翻译结果：
+                        否则请严格按照下面格式给到翻译结果（尖括号里是要填写的内容，不要写出尖括号）：
                         `}
                             <单词>
                             [<语种>]· / ${targetLangConfig.phoneticNotation && `<${targetLangConfig.phoneticNotation}>`}
-                            [<词性缩写>] <中文含义>]
+                            [<词性缩写>] <中文含义>
                             例句：
                             <序号><例句>(例句翻译)
                             词源：
-                            <词源>
+                            <词源（用中文阐述）>
                         `
                         commandPrompt = '好的，我明白了，请给我这个单词。'
                         contentPrompt = `单词是：${query.text}`
@@ -362,9 +362,10 @@ export async function translate(query: TranslateQuery) {
                             sentence examples (at least 3) and etymology.
                             If you think there is a spelling mistake,
                             please tell me the most possible correct word
-                            otherwise reply in the following format:
+                            otherwise reply in the following format,
+                            filling in what is in angle brackets and leaving out the brackets:
                             `}
-<word> (<original form>)
+<word> (<original form, if it is another>)
 ${oneLine`
 [<language>]· /
 ${targetLangConfig.phoneticNotation && `<${targetLangConfig.phoneticNotation}>`}
@@ -377,7 +378,7 @@ ${isSameLanguage ? '' : '<translated meaning> / '}
 Examples:
 <index>. <sentence>(<sentence translation>)
 Etymology:
-<etymology>`
+<etymology in ${targetLangName}>`
                         commandPrompt = 'I understand. Please give me the word.'
                         contentPrompt = `The word is: ${query.text}`
                     }

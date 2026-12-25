@@ -1,4 +1,5 @@
 use crate::config;
+use crate::foreground::bring_to_front;
 use crate::insertion::remember_active_window;
 use crate::utils;
 use crate::UpdateResult;
@@ -953,9 +954,7 @@ fn focus_translator_window(window: &tauri::WebviewWindow) {
         eprintln!("Error unminimizing translator window: {}", e);
     }
 
-    if let Err(e) = window.set_focus() {
-        eprintln!("Error focusing translator window: {}", e);
-    }
+    bring_to_front(window);
 
     let should_restore_on_top = !ALWAYS_ON_TOP.load(Ordering::Acquire);
     if let Err(e) = window.set_always_on_top(true) {
@@ -1123,7 +1122,7 @@ pub fn get_translator_window(
             }
             window.unminimize().unwrap();
             if set_focus {
-                window.set_focus().unwrap();
+                bring_to_front(&window);
             }
             window
         }
@@ -1226,7 +1225,7 @@ pub fn get_action_manager_window() -> tauri::WebviewWindow {
     let window = match handle.get_webview_window(ACTION_MANAGER_WIN_NAME) {
         Some(window) => {
             window.unminimize().unwrap();
-            window.set_focus().unwrap();
+            bring_to_front(&window);
             window
         }
         None => {
@@ -1254,7 +1253,7 @@ pub fn get_action_manager_window() -> tauri::WebviewWindow {
 fn raise_window(window: &tauri::WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
-    let _ = window.set_focus();
+    bring_to_front(&window);
     nudge_webview_visibility(window);
 }
 
@@ -1392,7 +1391,7 @@ pub fn get_updater_window() -> tauri::WebviewWindow {
     let window = match handle.get_webview_window(UPDATER_WIN_NAME) {
         Some(window) => {
             window.unminimize().unwrap();
-            window.set_focus().unwrap();
+            bring_to_front(&window);
             window
         }
         None => {
@@ -1647,6 +1646,38 @@ pub struct SystemAccent {
     pub dark3: String,
 }
 
+/// Gives the title bar the colour of the page below it ("#rrggbb"), or back
+/// the one Windows draws, which lets the desktop shine through.
+#[tauri::command]
+#[specta::specta]
+pub fn paint_title_bar(window: tauri::WebviewWindow, color: Option<String>) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{
+            DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT,
+        };
+        // Windows wants 0x00BBGGRR. Before Windows 11 it does not know this
+        // attribute and says so, which is as good as not asking.
+        let color = color
+            .and_then(|hex| u32::from_str_radix(hex.strip_prefix('#')?, 16).ok())
+            .map(|rgb| (rgb & 0xff) << 16 | (rgb & 0xff00) | rgb >> 16)
+            .unwrap_or(DWMWA_COLOR_DEFAULT);
+        if let Ok(hwnd) = window.hwnd() {
+            let _ = unsafe {
+                DwmSetWindowAttribute(
+                    HWND(hwnd.0 as _),
+                    DWMWA_CAPTION_COLOR,
+                    &color as *const u32 as *const _,
+                    std::mem::size_of::<u32>() as u32,
+                )
+            };
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, color);
+}
+
 #[tauri::command]
 #[specta::specta]
 pub fn get_system_accent() -> SystemAccent {
@@ -1873,7 +1904,7 @@ fn show_inline_lookup_window(content: InlineContent) {
     let _ = window.set_always_on_top(true);
     window.show().unwrap();
     nudge_webview_visibility(&window);
-    let _ = window.set_focus();
+    bring_to_front(&window);
     if let Some(handle) = APP_HANDLE.get() {
         let _ = handle.emit_to(INLINE_LOOKUP_WIN_NAME, "inline-lookup-shown", payload);
     }
@@ -1902,7 +1933,7 @@ pub fn open_lookup_with_text(text: String, anchor: Option<LookupAnchor>) {
     } else {
         let window = show_translator_window(false, true, false);
         utils::send_text(text);
-        let _ = window.set_focus();
+        bring_to_front(&window);
     }
 }
 
@@ -2080,7 +2111,7 @@ pub fn get_screenshot_window() -> tauri::WebviewWindow {
 
     let window = match handle.get_webview_window(SCREENSHOT_WIN_NAME) {
         Some(window) => {
-            window.set_focus().unwrap();
+            bring_to_front(&window);
             window
         }
         None => {
@@ -2135,7 +2166,7 @@ fn apply_quick_translator_panel_traits(window: &tauri::WebviewWindow) {
     //
     // The "doesn't steal focus" behaviour we need is already covered by:
     //   * the WebviewWindowBuilder is built with .focused(false)
-    //   * we never call window.set_focus() for this window
+    //   * we never bring this window to the front
     //   * the app activation policy is Accessory on macOS
     // What we still tweak natively here is the window level (so the panel
     // floats above the previously active app's windows) and behaviour on

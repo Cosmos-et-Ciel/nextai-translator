@@ -312,15 +312,12 @@ export function TranslatorView({ session, trail }: TranslatorViewProps) {
     const fontSize = Math.min(20, Math.max(13, settings.fontSize || 15)) / zoom
     const verb = modes.find((it) => it.value === mode)?.label ?? '发送'
     const canSwap = Boolean(text) && !isLoading && !error && !state.isWordMode && state.word === undefined && !isEdited
-    const look = [
-        styles.window,
-        settings.enableBackgroundBlur ? styles.windowClear : '',
-        isMacOS ? styles.windowMac : '',
-    ].join(' ')
+    const look = `${styles.window} ${isMacOS ? styles.windowMac : ''}`
 
     return (
         <Surface
             className={look}
+            isClear={settings.enableBackgroundBlur}
             style={{ zoom, '--nt-zoom': zoom } as CSSProperties}
             onDragOver={handleDragOver}
             onDragLeave={(event) => {

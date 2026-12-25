@@ -124,7 +124,6 @@ function Popup() {
             }
         }
     }, [])
-    useWindowEvent('inline-lookup-dismiss', () => void close())
     useSettingsSync()
 
     // A click outside takes the focus away; pinned, the popup does not mind.

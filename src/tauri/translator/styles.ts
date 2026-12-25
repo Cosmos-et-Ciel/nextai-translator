@@ -40,10 +40,6 @@ export const useTranslatorStyles = createUseStyles({
         background: 'var(--nt-canvas)',
         cursor: 'default',
     },
-    // Mica shows through between the cards.
-    'windowClear': {
-        background: 'transparent',
-    },
     'windowMac': {
         paddingTop: 26,
     },

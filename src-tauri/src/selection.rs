@@ -175,6 +175,7 @@ mod win {
     use std::thread;
     use std::time::{Duration, Instant};
 
+    use crate::foreground::MENU_MASK_KEY;
     use ::windows::core::{w, PCWSTR};
     use ::windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
     use ::windows::Win32::Graphics::Gdi::{CopyEnhMetaFileW, DeleteEnhMetaFile, HENHMETAFILE};
@@ -216,9 +217,6 @@ mod win {
     /// How long the target app gets to read the clipboard after Ctrl+V.
     /// Browsers and Electron apps read it asynchronously.
     const PASTE_SETTLE: Duration = Duration::from_millis(350);
-    /// An unassigned virtual key: pressing it while Alt or Win is down keeps
-    /// their synthetic release from opening the menu bar or the Start menu.
-    const VK_MENU_MASK: u16 = 0xE8;
 
     enum SavedData {
         Bytes(Vec<u8>),
@@ -475,8 +473,8 @@ mod win {
         // as plain Ctrl+C, not Ctrl+Shift+C or Alt+Ctrl+C.
         let alt_or_win = [VK_MENU, VK_LWIN, VK_RWIN].iter().any(|&vk| is_down(vk));
         if alt_or_win {
-            inputs.push(key_input(VK_MENU_MASK, false));
-            inputs.push(key_input(VK_MENU_MASK, true));
+            inputs.push(key_input(MENU_MASK_KEY, false));
+            inputs.push(key_input(MENU_MASK_KEY, true));
         }
         for vk in [
             VK_LSHIFT,
