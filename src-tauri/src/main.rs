@@ -32,7 +32,7 @@ use tauri_plugin_aptabase::EventTracker;
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_updater::UpdaterExt;
 use tauri_specta::Event;
-use tray::{PinnedFromTrayEvent, PinnedFromWindowEvent};
+use tray::PinnedFromWindowEvent;
 use windows::{get_translator_window, CheckUpdateEvent, CheckUpdateResultEvent};
 
 use crate::ax_context::{read_ax_context_narrow, read_ax_context_wide};
@@ -182,7 +182,8 @@ fn install_panic_hook(app_handle: AppHandle) {
             .location()
             .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
             .unwrap_or_default();
-        let _ = app_handle.track_event(
+        utils::track(
+            &app_handle,
             "panic",
             Some(json!({
                 "info": format!("{} ({})", msg, location),
@@ -271,7 +272,6 @@ fn main() {
             CheckUpdateEvent,
             CheckUpdateResultEvent,
             PinnedFromWindowEvent,
-            PinnedFromTrayEvent,
             ConfigUpdatedEvent
         ]);
 
@@ -446,6 +446,7 @@ fn main() {
             ConfigUpdatedEvent::listen_any(app_handle, move |_event| {
                 clear_config_cache();
                 tray::create_tray(&handle).unwrap();
+                windows::apply_taskbar_setting();
             });
             Ok(())
         })
@@ -465,11 +466,11 @@ fn main() {
 
     app.run(|app, event| match event {
         tauri::RunEvent::Exit { .. } => {
-            let _ = app.track_event("app_exited", None);
+            utils::track(app, "app_exited", None);
             app.flush_events_blocking();
         }
         tauri::RunEvent::Ready => {
-            let _ = app.track_event("app_started", None);
+            utils::track(app, "app_started", None);
             if query_accessibility_permissions() {
                 mouse_hook::bind_mouse_hook();
             }

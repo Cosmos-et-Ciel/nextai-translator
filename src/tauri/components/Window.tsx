@@ -18,6 +18,7 @@ import { open } from '@tauri-apps/plugin-shell'
 import { usePinned } from '../../common/hooks/usePinned'
 import { isMacOS, isTauri, isWindows } from '@/common/utils'
 import { commands } from '../bindings'
+import { openSettings } from '../settings/sections'
 import { trackEvent } from '@aptabase/tauri'
 
 addEventListener('unhandledrejection', (e) => {
@@ -49,7 +50,7 @@ export function Window(props: IWindowProps) {
         function handleKeyPress(event: KeyboardEvent) {
             if ((event.metaKey || event.ctrlKey) && event.key === ',') {
                 event.preventDefault()
-                void commands.showSettingsWindowCommand()
+                void openSettings()
             }
         }
 

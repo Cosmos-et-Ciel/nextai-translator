@@ -11,7 +11,7 @@ import { SpeakButton } from '../../common/lookup/card/SpeakButton'
 import { StatusChip } from '../../common/lookup/card/StatusChip'
 import type { CardStyles } from '../../common/lookup/card/styles'
 import type { LookupSession, LookupState } from '../../common/lookup/session'
-import { commands } from '../bindings'
+import { openSettings } from '../settings/sections'
 import type { TranslatorStyles } from './styles'
 
 /** Below this the dock leaves out which model answered. */
@@ -92,7 +92,7 @@ export function ResultCard(props: ResultCardProps) {
                     styles={cards}
                     changes={changes}
                     keepMarks={keepMarks}
-                    onOpenSettings={() => void commands.showSettingsWindowCommand()}
+                    onOpenSettings={() => void openSettings('model')}
                 />
             </div>
             <Fold isOpen={panel === 'languages'} className={cards.fold} innerClassName={cards.foldInner}>

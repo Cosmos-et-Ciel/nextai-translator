@@ -199,7 +199,7 @@ function formatOf({ word }: Run, action: Action) {
 }
 
 /** The action to fall back on when the database has none for a mode. */
-function builtinAction(mode: string): Action {
+export function builtinAction(mode: string): Action {
     const now = Date.now().toString()
     return { idx: 0, name: mode, mode: mode as TranslateMode, createdAt: now, updatedAt: now }
 }

@@ -4,13 +4,33 @@ import tsconfigPaths from 'vite-tsconfig-paths'
 import svgr from 'vite-plugin-svgr'
 import { fileURLToPath, URL } from 'url'
 import path from 'node:path'
+import { execSync } from 'node:child_process'
 import { previewStage } from './src/tauri/preview/plugin'
+
+/** Names this build on the settings' about page; `+` when there is more in it than the commit. */
+function describeBuild() {
+    const git = (command: string) => execSync(`git ${command}`, { encoding: 'utf8', cwd: __dirname }).trim()
+    const date = new Date().toLocaleDateString('sv-SE')
+    try {
+        return { commit: git('rev-parse --short HEAD') + (git('status --porcelain') ? '+' : ''), date }
+    } catch {
+        return { commit: '', date }
+    }
+}
 
 // https://vitejs.dev/config/
 export default defineConfig({
+    define: { __BUILD__: JSON.stringify(describeBuild()) },
     plugins: [tsconfigPaths(), react(), svgr(), previewStage()],
     resolve: {
-        alias: [{ find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) }],
+        alias: [
+            { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
+            // Asks before it sends anything.
+            {
+                find: '@aptabase/tauri',
+                replacement: fileURLToPath(new URL('./src/tauri/analytics.ts', import.meta.url)),
+            },
+        ],
     },
     // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
     // prevent vite from obscuring rust errors

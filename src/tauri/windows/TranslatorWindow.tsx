@@ -9,7 +9,9 @@ import { LookupSession } from '../../common/lookup/session'
 import { commands } from '../bindings'
 import { Window } from '../components/Window'
 import { useSettingsSync } from '../hooks/useSettingsSync'
-import { bindHotkeys } from '../hotkeys'
+import { useWindowEvent } from '../hooks/useWindowEvent'
+import { bindHotkeys, pauseHotkeys } from '../hotkeys'
+import { saveSettings } from '../settings/save'
 import { TranslatorView } from '../translator/TranslatorView'
 import { LookupTrail } from '../translator/trail'
 import { useWritingMode } from '../translator/writing'
@@ -35,6 +37,10 @@ export function TranslatorWindow() {
         void bindHotkeys()
     }, [])
     useSettingsSync(() => void bindHotkeys())
+    useWindowEvent<boolean>('hotkeys-paused', (isOn) => void pauseHotkeys(isOn))
+    useWindowEvent('toggle-orb', () => {
+        saveSettings(({ alwaysShowIcons }) => ({ alwaysShowIcons: !alwaysShowIcons })).catch(console.error)
+    })
 
     return (
         <Window isTranslatorWindow>

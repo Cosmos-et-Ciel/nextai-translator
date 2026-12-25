@@ -7,7 +7,7 @@ import { answer, type ModelSettings } from './model'
 
 export const DECORATED = {
     translator: { title: 'NextAI Translator', width: 620, height: 700 },
-    settings: { title: 'Settings', width: 660, height: 800 },
+    settings: { title: '设置', width: 840, height: 700 },
     // eslint-disable-next-line camelcase
     action_manager: { title: 'Action Manager', width: 700, height: 600 },
     history: { title: 'History', width: 760, height: 720 },
@@ -148,7 +148,7 @@ export class PreviewHost {
             bar.append(decorated.title)
             const close = document.createElement('button')
             close.textContent = '✕'
-            close.onclick = () => this.hide(label)
+            close.onclick = () => this.requestClose(label)
             bar.append(close)
             bar.addEventListener('mousedown', (event) => {
                 if (event.target === close) return
@@ -193,6 +193,22 @@ export class PreviewHost {
         win.visible = false
         this.layout(win)
         if (this.focused === label) this.focus(null)
+    }
+
+    /** As in Tauri: a page that listens closes the window itself, once it is done. */
+    private requestClose(label: string) {
+        const event = 'tauri://close-requested'
+        if (this.listeners.some((it) => it.label === label && it.event === event)) this.emit(event, null, label)
+        else this.close(label)
+    }
+
+    /** Closing takes the page with it; only the main window merely hides. */
+    private close(label: string) {
+        this.hide(label)
+        if (label === 'translator') return
+        this.listeners = this.listeners.filter((it) => it.label !== label)
+        this.windows.get(label)?.root.remove()
+        this.windows.delete(label)
     }
 
     /** Reloads every window, after a change the pages only read on load. */
@@ -579,14 +595,31 @@ export class PreviewHost {
             case 'http':
                 return this.httpCommand(label, cmd, args)
             case 'autostart':
+                if (cmd === 'is_enabled') return this.startsWithSystem
+                this.startsWithSystem = cmd === 'enable'
+                return null
             case 'global-shortcut':
-                return false
+                return this.hotkeyCommand(cmd, args)
             case 'shell':
                 if (cmd === 'open') this.report(`Opened ${args.path}`)
                 return null
             default:
                 return null
         }
+    }
+
+    private startsWithSystem = false
+    private readonly hotkeys = new Set<string>()
+
+    private hotkeyCommand(cmd: string, { shortcut, shortcuts = [] }: any): boolean {
+        if (cmd === 'is_registered') return this.hotkeys.has(shortcut)
+        for (const key of shortcuts) {
+            if (cmd === 'unregister') this.hotkeys.delete(key)
+            // Some other program has this one.
+            else if (key === 'ctrl+alt+a') throw new Error('HotKey already registered')
+            else this.hotkeys.add(key)
+        }
+        return true
     }
 
     private windowCommand(label: string, cmd: string, value: any): unknown {
@@ -639,9 +672,13 @@ export class PreviewHost {
                 this.show(label)
                 return null
             case 'hide':
-            case 'close':
-            case 'destroy':
                 this.hide(label)
+                return null
+            case 'close':
+                this.requestClose(label)
+                return null
+            case 'destroy':
+                this.close(label)
                 return null
             case 'set_focus':
                 this.focus(label)

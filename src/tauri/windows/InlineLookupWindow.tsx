@@ -13,6 +13,7 @@ import { commands } from '../bindings'
 import { useSettingsSync } from '../hooks/useSettingsSync'
 import { useSystemAccent } from '../hooks/useSystemAccent'
 import { useWindowEvent } from '../hooks/useWindowEvent'
+import { openSettings } from '../settings/sections'
 
 /** One show of the popup (`inline-lookup-shown`), as Rust tells it. */
 interface ShownPayload {
@@ -164,7 +165,7 @@ function Popup() {
     }
 
     const handleOpenSettings = async () => {
-        await commands.showSettingsWindowCommand()
+        await openSettings('model')
         await close()
     }
 

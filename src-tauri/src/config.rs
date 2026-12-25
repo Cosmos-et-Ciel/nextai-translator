@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use parking_lot::Mutex;
 use tauri::Manager;
 use tauri::{path::BaseDirectory, AppHandle};
@@ -79,6 +81,17 @@ pub struct Config {
     /// How fast the orb and the popup move: every duration is divided by
     /// it, so 1 is the original timing and 1.2 (the default) a fifth faster.
     pub motion_speed: Option<f64>,
+    /// Usage statistics go to the original project; only `false` allows it.
+    pub disable_collecting_statistics: Option<bool>,
+}
+
+/// Kept beside the cache for the panic hook, which must not wait for a lock.
+static SENDS_STATISTICS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the original project gets usage statistics: they are off unless
+/// the settings say otherwise.
+pub fn sends_statistics() -> bool {
+    SENDS_STATISTICS.load(Ordering::Acquire)
 }
 
 /// The default `motion_speed`.
@@ -127,6 +140,10 @@ pub fn _get_config_by_app(app: &AppHandle) -> Result<Config, Box<dyn std::error:
         println!("config.json does not match the expected schema ({e}), using defaults");
         Config::default()
     });
+    SENDS_STATISTICS.store(
+        config.disable_collecting_statistics == Some(false),
+        Ordering::Release,
+    );
     CONFIG_CACHE.lock().replace(config.clone());
     Ok(config)
 }

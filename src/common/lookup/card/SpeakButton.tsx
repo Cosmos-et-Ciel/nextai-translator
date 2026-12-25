@@ -2,8 +2,10 @@ import { RxSpeakerLoud } from 'react-icons/rx'
 import SpeakerMotion from '../../components/SpeakerMotion'
 import { useSettings } from '../../hooks/useSettings'
 import { useSpeech } from '../../hooks/useSpeech'
+import { describeDownload, useVoiceDownload } from '../../hooks/useVoiceDownload'
 import type { LangCode } from '../../lang'
 import { Icon } from './icons'
+import { ProgressRing } from './ProgressRing'
 import type { CardStyles } from './styles'
 
 interface SpeakButtonProps {
@@ -25,17 +27,20 @@ export function SpeakButton({ text, lang, label, className, styles }: SpeakButto
         rate: tts?.rate,
         volume: tts?.volume,
     })
+    const download = useVoiceDownload(isLoading)
     return (
         <button
             type='button'
             className={`${className} ${isSpeaking ? styles.toolOn : ''}`}
             onClick={toggle}
             disabled={!text.trim()}
-            title={isSpeaking ? '停止朗读' : label}
+            title={download !== undefined ? describeDownload(download) : isSpeaking ? '停止朗读' : label}
             aria-label={label}
             aria-pressed={isSpeaking}
         >
-            {isLoading ? (
+            {download !== undefined ? (
+                <ProgressRing value={download} />
+            ) : isLoading ? (
                 <Icon name='loading' className={styles.spinning} />
             ) : isSpeaking ? (
                 <SpeakerMotion size={14} style={{ display: 'block' }} />

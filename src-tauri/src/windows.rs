@@ -96,21 +96,18 @@ pub fn get_mouse_location() -> Result<(i32, i32), String> {
     }
 }
 
-pub fn set_translator_window_always_on_top() -> bool {
-    let handle = APP_HANDLE.get().unwrap();
-    if let Some(window) = handle.get_webview_window(TRANSLATOR_WIN_NAME) {
-        let always_on_top = ALWAYS_ON_TOP.load(Ordering::Acquire);
-
-        if !always_on_top {
-            window.set_always_on_top(true).unwrap();
-            ALWAYS_ON_TOP.store(true, Ordering::Release);
-        } else {
-            window.set_always_on_top(false).unwrap();
-            ALWAYS_ON_TOP.store(false, Ordering::Release);
-        }
-        ALWAYS_ON_TOP.load(Ordering::Acquire)
-    } else {
-        false
+/// Gives the main window its button on the taskbar, or takes it away. It is
+/// built once and then only hidden, so a changed setting has to reach it here.
+pub fn apply_taskbar_setting() {
+    let hides = config::get_config()
+        .ok()
+        .and_then(|config| config.hide_the_icon_in_the_dock)
+        .unwrap_or(true);
+    if let Some(window) = APP_HANDLE
+        .get()
+        .and_then(|handle| handle.get_webview_window(TRANSLATOR_WIN_NAME))
+    {
+        let _ = window.set_skip_taskbar(hides);
     }
 }
 
@@ -1328,15 +1325,16 @@ pub fn show_settings_window() {
         SETTINGS_WIN_NAME,
         tauri::WebviewUrl::App("src/tauri/index.html".into()),
     )
-    .title("NextAI Translator Settings")
+    .title("NextAI Translator 设置")
     .fullscreen(false)
-    .inner_size(660.0, 800.0)
-    .min_inner_size(660.0, 600.0)
+    .inner_size(840.0, 700.0)
+    .min_inner_size(700.0, 520.0)
     .resizable(true)
     .skip_taskbar(true)
     .visible(false)
     .focused(true);
     let window = build_window(builder);
+    fit_window_to_work_area(&window);
     let _ = window.center();
     show_when_rendered(&window);
 }

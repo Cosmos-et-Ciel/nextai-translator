@@ -12,8 +12,17 @@ use tauri::path::BaseDirectory;
 use tauri::Emitter;
 #[cfg(target_os = "macos")]
 use tauri::Manager;
+use tauri_plugin_aptabase::EventTracker;
 
 use crate::APP_HANDLE;
+
+/// Reports an event to the original project's statistics, if the settings
+/// allow it. Everything sent from Rust goes through here.
+pub fn track(app: &tauri::AppHandle, name: &str, props: Option<serde_json::Value>) {
+    if crate::config::sends_statistics() {
+        let _ = app.track_event(name, props);
+    }
+}
 
 static SELECT_ALL: Mutex<()> = Mutex::new(());
 

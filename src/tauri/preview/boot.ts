@@ -61,13 +61,18 @@ target.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     unregisterListener: (_event: string, id: number) => host.unlisten(id),
 }
 
+const MODELS = ['deepseek-flash', 'deepseek-pro', 'deepseek-pro-2026-11-02', 'deepseek-coder']
+
 // Nothing in the preview talks to the outside world (promotions, analytics).
 const realFetch = window.fetch.bind(window)
-window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href)
-    return url.origin === window.location.origin
-        ? realFetch(input, init)
-        : Promise.reject(new TypeError(`The preview is offline: ${url.host}`))
+    if (url.origin === window.location.origin) return await realFetch(input, init)
+    if (url.pathname.endsWith('/models')) {
+        await new Promise((resolve) => setTimeout(resolve, 500))
+        return new Response(JSON.stringify({ data: MODELS.map((id) => ({ id })) }))
+    }
+    throw new TypeError(`The preview is offline: ${url.host}`)
 }
 
 host.attach(label, window, runCallback)

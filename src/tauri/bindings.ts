@@ -203,13 +203,11 @@ export const events = __makeEvents__<{
     checkUpdateEvent: CheckUpdateEvent
     checkUpdateResultEvent: CheckUpdateResultEvent
     configUpdatedEvent: ConfigUpdatedEvent
-    pinnedFromTrayEvent: PinnedFromTrayEvent
     pinnedFromWindowEvent: PinnedFromWindowEvent
 }>({
     checkUpdateEvent: 'check-update-event',
     checkUpdateResultEvent: 'check-update-result-event',
     configUpdatedEvent: 'config-updated-event',
-    pinnedFromTrayEvent: 'pinned-from-tray-event',
     pinnedFromWindowEvent: 'pinned-from-window-event',
 })
 
@@ -233,7 +231,6 @@ export type AxContext = {
 export type CheckUpdateEvent = null
 export type CheckUpdateResultEvent = UpdateResult
 export type ConfigUpdatedEvent = null
-export type PinnedFromTrayEvent = { pinned: boolean }
 export type PinnedFromWindowEvent = { pinned: boolean }
 /**
  * The Windows accent palette (WinRT `UISettings`): the accent and its three

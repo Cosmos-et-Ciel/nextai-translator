@@ -3,7 +3,7 @@ import { useWidth } from '../../common/lookup/card/hooks'
 import { Icon, type IconName } from '../../common/lookup/card/icons'
 import { Rail } from '../../common/lookup/card/Rail'
 import type { CardStyles } from '../../common/lookup/card/styles'
-import { commands } from '../bindings'
+import { openSettings } from '../settings/sections'
 import { Menu } from './Menu'
 import { type ModeItem, splitModes } from './modes'
 import type { TranslatorStyles } from './styles'
@@ -85,7 +85,7 @@ export function Toolbar(props: ToolbarProps) {
                             title: hint(value),
                             onClick: () => onMode(value),
                         })),
-                        [{ label: '管理动作…', onClick: () => void commands.showActionManagerWindow() }],
+                        [{ label: '管理动作…', onClick: () => void openSettings('actions') }],
                     ]}
                     cards={cards}
                     styles={styles}
@@ -101,7 +101,7 @@ export function Toolbar(props: ToolbarProps) {
                 <div className={styles.divider} />
                 {onTogglePin && tool('pin', pinned ? '取消置顶' : '窗口置顶', onTogglePin, pinned)}
                 {tool('popup', '收成浮窗', () => onPopup?.(), false, !onPopup)}
-                {tool('settings', '设置（Ctrl+,）', () => void commands.showSettingsWindowCommand())}
+                {tool('settings', '设置（Ctrl+,）', () => void openSettings())}
             </div>
         </div>
     )

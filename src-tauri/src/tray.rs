@@ -3,24 +3,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::config::get_config;
 use crate::insertion::remember_active_window;
 use crate::ocr::ocr;
-use crate::windows::{
-    set_translator_window_always_on_top, show_settings_window, show_updater_window,
-    TRANSLATOR_WIN_NAME,
-};
-use crate::{ALWAYS_ON_TOP, UPDATE_RESULT};
+use crate::windows::{show_settings_window, show_translator_window, TRANSLATOR_WIN_NAME};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, TrayIconEvent},
-    Manager, Runtime,
+    Emitter, Runtime,
 };
-use tauri_specta::Event;
-
-#[derive(Serialize, Deserialize, Debug, Clone, specta::Type, tauri_specta::Event)]
-pub struct PinnedFromTrayEvent {
-    pinned: bool,
-}
 
 #[derive(Serialize, Deserialize, Debug, Clone, specta::Type, tauri_specta::Event)]
 pub struct PinnedFromWindowEvent {
@@ -35,85 +25,64 @@ impl PinnedFromWindowEvent {
 
 pub static TRAY_EVENT_REGISTERED: AtomicBool = AtomicBool::new(false);
 
+/// Builds the tray's menu, again after every change of the settings. It has
+/// no entry for updates: the original project's would replace this build.
 pub fn create_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
     // Tray creation is the first config consumer at startup; a config problem
     // must degrade to missing hotkey labels, not a crash before any UI exists.
     let config = get_config().unwrap_or_default();
-    let check_for_updates_i = MenuItem::with_id(
+    let show_i = MenuItem::with_id(
         app,
-        "check_for_updates",
-        "Check for Updates...",
+        "show",
+        "打开主窗口",
         true,
+        config.display_window_hotkey,
+    )?;
+    let ocr_i = MenuItem::with_id(app, "ocr", "截图识字", true, config.ocr_hotkey)?;
+    let orb_i = CheckMenuItem::with_id(
+        app,
+        "orb",
+        "选中文字后显示光球",
+        true,
+        config.always_show_icons.unwrap_or(true),
         None::<String>,
     )?;
-    if let Some(Some(_)) = *UPDATE_RESULT.lock() {
-        check_for_updates_i
-            .set_text("💡 New version available!")
-            .unwrap();
-    }
-    let settings_i = MenuItem::with_id(app, "settings", "Settings", true, Some("CmdOrCtrl+,"))?;
-    let ocr_i = MenuItem::with_id(app, "ocr", "OCR", true, config.ocr_hotkey)?;
-    let show_i = MenuItem::with_id(app, "show", "Show", true, config.display_window_hotkey)?;
-    let hide_i = PredefinedMenuItem::hide(app, Some("Hide"))?;
-    let pin_i = MenuItem::with_id(app, "pin", "Pin", true, None::<String>)?;
-    if ALWAYS_ON_TOP.load(Ordering::Acquire) {
-        pin_i.set_text("Unpin").unwrap();
-    }
+    let settings_i = MenuItem::with_id(app, "settings", "设置…", true, None::<String>)?;
     // Tauri predefined quit items are unsupported on Linux.
     #[cfg(target_os = "linux")]
-    let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<String>)?;
+    let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<String>)?;
     #[cfg(not(target_os = "linux"))]
-    let quit_i = PredefinedMenuItem::quit(app, Some("Quit"))?;
-    let separator_i = PredefinedMenuItem::separator(app)?;
+    let quit_i = PredefinedMenuItem::quit(app, Some("退出"))?;
     let menu = Menu::with_items(
         app,
         &[
-            &check_for_updates_i,
-            &settings_i,
-            &ocr_i,
             &show_i,
-            &hide_i,
-            &pin_i,
-            &separator_i,
+            &ocr_i,
+            &PredefinedMenuItem::separator(app)?,
+            &orb_i,
+            &settings_i,
+            &PredefinedMenuItem::separator(app)?,
             &quit_i,
         ],
     )?;
 
     let tray = app.tray_by_id("tray").unwrap();
-    tray.set_menu(Some(menu.clone()))?;
-    if TRAY_EVENT_REGISTERED.load(Ordering::Acquire) {
+    tray.set_menu(Some(menu))?;
+    if TRAY_EVENT_REGISTERED.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
-    TRAY_EVENT_REGISTERED.store(true, Ordering::Release);
     tray.on_menu_event(move |app, event| match event.id.as_ref() {
-        "check_for_updates" => {
-            show_updater_window();
-        }
-        "settings" => {
-            show_settings_window();
-        }
-        "ocr" => {
-            ocr();
-        }
         "show" => {
             remember_active_window();
-            crate::windows::show_translator_window(false, false, true);
+            show_translator_window(false, false, true);
         }
-        "hide" => {
-            if let Some(window) = app.get_webview_window(TRANSLATOR_WIN_NAME) {
-                crate::windows::flush_translator_window_position();
-                window.set_focus().unwrap();
-                window.unminimize().unwrap();
-                window.hide().unwrap();
-            }
+        "ocr" => ocr(),
+        // The settings are the pages' to write. Once that is done, this menu
+        // is built again and shows what is true.
+        "orb" => {
+            let _ = app.emit_to(TRANSLATOR_WIN_NAME, "toggle-orb", ());
         }
-        "pin" => {
-            let pinned = set_translator_window_always_on_top();
-            let handle = app.app_handle();
-            let pinned_from_tray_event = PinnedFromTrayEvent { pinned };
-            pinned_from_tray_event.emit(handle).unwrap_or_default();
-            create_tray(app).unwrap();
-        }
+        "settings" => show_settings_window(),
         "quit" => app.exit(0),
         _ => {}
     });
@@ -121,7 +90,7 @@ pub fn create_tray<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<()> {
         if let TrayIconEvent::Click { button, .. } = event {
             if button == MouseButton::Left {
                 remember_active_window();
-                crate::windows::show_translator_window(false, false, true);
+                show_translator_window(false, false, true);
             }
         };
     });

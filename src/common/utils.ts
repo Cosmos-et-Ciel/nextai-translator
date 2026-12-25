@@ -144,9 +144,8 @@ export async function getSettings(): Promise<ISettings> {
     if (!settings.i18n) {
         settings.i18n = defaulti18n
     }
-    if (!settings.disableCollectingStatistics) {
-        settings.disableCollectingStatistics = false
-    }
+    // They go to the original project, which knows nothing of this fork: only for those who turn them on.
+    settings.disableCollectingStatistics = settings.disableCollectingStatistics ?? true
     if (settings.selectInputElementsText === undefined || settings.selectInputElementsText === null) {
         settings.selectInputElementsText = defaultSelectInputElementsText
     }
