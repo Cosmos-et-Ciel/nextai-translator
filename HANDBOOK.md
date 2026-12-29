@@ -9,7 +9,7 @@
 ## 0. 当前交付
 
 - **代码**
-  - 分支 `custom/minimal-ui`，每轮都推送到 GitHub 公开仓库 [Cosmos-et-Ciel/nextai-translator](https://github.com/Cosmos-et-Ciel/nextai-translator)。
+  - 分支 `main`，每轮都推送到 GitHub 公开仓库 [Cosmos-et-Ciel/nextai-translator](https://github.com/Cosmos-et-Ciel/nextai-translator)。
   - 基于上游 `nextai-translator/nextai-translator`（Tauri v2 + React 18），2026-12-25 已合并到上游最新。只维护 Windows 桌面端。
 - **已部署**：`app\app.exe` 是 `7e4ac0b` 的构建（「关于」页会显示提交号）。
 - **最近一次真实桌面验收**（2026-12-25，在这一轮的几个构建上分别测过）
@@ -123,9 +123,10 @@ Windows 上的极简划词翻译：
 - **远端**
   - `origin` 是自己的公开 fork `Cosmos-et-Ciel/nextai-translator`。
   - `upstream` 是上游 `nextai-translator/nextai-translator`。
-  - 开发分支是 `custom/minimal-ui`，也是 fork 的默认分支。
+  - 只有一个分支 `main`，放的是我们自己的版本，也是 fork 的默认分支。2026-12-29 之前叫 `custom/minimal-ui`，已合并并删除。
+  - 上游的 `main` 只通过 `upstream/main` 看，不要在 GitHub 上对 fork 点「Sync fork」里的丢弃提交，那会用上游覆盖我们的版本。
   - GitHub 账号原名 AwesomeCiel，已改名为 Cosmos-et-Ciel，不要再写旧名。
-- **每轮做完都推送到 GitHub**：`git push origin custom/minimal-ui`。这是用户在 2026-12-13 定的。
+- **每轮做完都推送到 GitHub**：`git push origin main`。这是用户在 2026-12-13 定的。
 - **提交身份**用仓库本地配置：`eliaschen2001v1` / `112267483+Cosmos-et-Ciel@users.noreply.github.com`。这是公开仓库，不要用个人邮箱提交。
 - **提交信息**用英文，以 `feat:` / `fix:` / `docs:` / `chore:` 开头，正文说清改了什么、为什么。
 
